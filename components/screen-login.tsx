@@ -38,6 +38,8 @@ export default function LoginScreen() {
     setBusy(false);
     if (err === "INVALID_CREDENTIALS") setError({ field: "password", msg: t("auth.wrongPassword") });
     else if (err === "NETWORK") setError({ field: "password", msg: t("auth.network") });
+    else if (err === "TOO_MANY") setError({ field: "password", msg: t("auth.tooMany") });
+    else if (err === "INACTIVE") setError({ field: "email", msg: t("auth.inactive") });
     else setError({ field: "email", msg: t("auth.noUser") });
   }
 

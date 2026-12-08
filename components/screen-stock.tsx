@@ -1,21 +1,26 @@
 "use client";
 import { useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
-import { ChevronRight, PackageSearch, Search, Truck } from "lucide-react";
+import { ChevronRight, Loader2, PackageSearch, Search, Trash, Truck } from "lucide-react";
+import { toast } from "sonner";
+import { supabaseBrowser } from "@/lib/supabase/client";
+import { errText } from "@/lib/errors";
 import { useSession } from "@/lib/session";
 import { useT } from "@/lib/i18n";
 import { inTransit, lotsOf, type Lot } from "@/lib/data";
 import { childrenOf, daysUntil, descendantsOf, dosesOf, itemById, items, knownItemId, locById, placeKind, type ItemType, type Location } from "@/lib/model";
-import { num } from "@/lib/format";
+import { date, num } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { EmptyState, PageHeader, Qty, Stat, StatusBadge, type Tone } from "./common";
+import { EmptyState, FieldError, PageHeader, Qty, Stat, StatusBadge, VialDoseInput, type Tone } from "./common";
 import { VVM, vvmStage } from "./vvm";
 
 export default function StockScreen() {
@@ -57,6 +62,10 @@ function lotStatus(l: Lot, all: Lot[]): { tone: Tone; key: string } {
 
 function Lots({ storeId }: { storeId: string }) {
   const { t } = useT();
+  const { can, location } = useSession();
+  // wastage is recorded at the user's own store only (rpc_wastage)
+  const canWaste = can("wastage.create") && location?.id === storeId;
+  const [waste, setWaste] = useState<Lot | null>(null);
   const [type, setType] = useState<ItemType | "ALL">("ALL");
   const [q, setQ] = useState("");
   const all = useMemo(() => lotsOf(storeId), [storeId]);
@@ -92,7 +101,8 @@ function Lots({ storeId }: { storeId: string }) {
               <TableHead className="hidden sm:table-cell">{t("col.lot")}</TableHead>
               <TableHead>{t("col.expiry")}</TableHead>
               <TableHead className="text-right">{t("col.onHand")}</TableHead>
-              <TableHead className="hidden pr-4 text-right sm:table-cell">{t("col.status")}</TableHead>
+              <TableHead className={cn("hidden text-right sm:table-cell", !canWaste && "pr-4")}>{t("col.status")}</TableHead>
+              {canWaste && <TableHead className="w-0 pr-4"><span className="sr-only">{t("col.actions")}</span></TableHead>}
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -109,16 +119,92 @@ function Lots({ storeId }: { storeId: string }) {
                   <TableCell className="hidden font-mono text-xs text-muted-foreground sm:table-cell">{l.lot}</TableCell>
                   <TableCell><VVM expiry={l.expiry} /></TableCell>
                   <TableCell className="text-right"><Qty itemId={l.itemId} doses={l.doses} /></TableCell>
-                  <TableCell className="hidden pr-4 text-right sm:table-cell">
+                  <TableCell className={cn("hidden text-right sm:table-cell", !canWaste && "pr-4")}>
                     <StatusBadge tone={st.tone}>{t(st.key)}</StatusBadge>
                   </TableCell>
+                  {canWaste && (
+                    <TableCell className="pr-4">
+                      <Button variant="ghost" size="icon-sm" aria-label={t("waste.open")} title={t("waste.open")} onClick={() => setWaste(l)} className="text-muted-foreground hover:text-destructive">
+                        <Trash />
+                      </Button>
+                    </TableCell>
+                  )}
                 </TableRow>
               );
             })}
           </TableBody>
         </Table>
       )}
+      {waste && <WastageDialog key={waste.batchId} lot={waste} onClose={() => setWaste(null)} />}
     </Card>
+  );
+}
+
+type Reason = "VVM" | "EXPIRED" | "BROKEN";
+
+/** Closed vials of one lot that can no longer be used. The database checks the same rules (rpc_wastage). */
+function WastageDialog({ lot, onClose }: { lot: Lot; onClose: () => void }) {
+  const { t } = useT();
+  const { reload } = useSession();
+  const it = itemById(lot.itemId);
+  const expired = daysUntil(lot.expiry) <= 0;
+  const maxVials = Math.floor(lot.doses / it.packSize);
+  const [vials, setVials] = useState(0);
+  // an expired lot is only wasted as Expired; a lot in date never is
+  const [reason, setReason] = useState<Reason | "">(expired ? "EXPIRED" : "");
+  const [busy, setBusy] = useState(false);
+  const qtyError = vials > maxVials ? t("waste.over") : null;
+  const valid = vials > 0 && !qtyError && !!reason;
+
+  async function submit() {
+    if (!valid) return;
+    setBusy(true);
+    const { error } = await supabaseBrowser().rpc("rpc_wastage", { p_batch: Number(lot.batchId), p_quantity: vials * it.packSize, p_reason: reason });
+    setBusy(false);
+    if (error) return toast.error(errText(t, error));
+    toast.success(t("waste.done", { n: num(vials * it.packSize), item: it.name, reason: t(`reason.${reason}`) }));
+    onClose();
+    await reload();
+  }
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && !busy && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t("waste.title")}</DialogTitle>
+          <DialogDescription>
+            {it.name} · <span className="font-mono">{lot.lot}</span> · {date(lot.expiry)} · {t("waste.available", { n: num(lot.doses) })}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-4">
+          <div className="grid gap-2">
+            <Label>{t("waste.vials")}</Label>
+            <VialDoseInput itemId={it.id} value={vials} max={maxVials} onChange={setVials} label={t("waste.vials")} />
+            <FieldError>{qtyError}</FieldError>
+            {!qtyError && <p className="text-xs text-muted-foreground">{t("waste.dosesHint", { pack: it.packSize })}</p>}
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="waste-reason">{t("waste.reason")}</Label>
+            <Select value={reason} onValueChange={(v) => setReason(v as Reason)} disabled={expired}>
+              <SelectTrigger id="waste-reason" className="w-full"><SelectValue placeholder={t("val.reasonPick")} /></SelectTrigger>
+              <SelectContent>
+                {(["VVM", "BROKEN", "EXPIRED"] as const).map((r) => (
+                  <SelectItem key={r} value={r} disabled={r === "EXPIRED" ? !expired : expired}>{t(`reason.${r}`)}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">{expired ? t("waste.expiredOnly") : t("waste.reasonHint")}</p>
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={onClose}>{t("action.cancel")}</Button>
+          <Button variant="destructive" disabled={!valid || busy} onClick={submit}>
+            {busy && <Loader2 className="animate-spin" />}
+            {t("waste.submit")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

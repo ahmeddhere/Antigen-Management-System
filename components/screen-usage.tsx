@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, CalendarClock, Check, CheckCircle2, ClipboardList, CloudOff, Loader2, Lock, Pencil, Plus, Save, Trash2 } from "lucide-react";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { itemDb, locDb } from "@/lib/live";
-import { errText } from "@/lib/errors";
+import { errText, thrownText } from "@/lib/errors";
 import { toast } from "sonner";
 import { useSession } from "@/lib/session";
 import { useT } from "@/lib/i18n";
@@ -23,7 +23,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { EmptyState, PageHeader, StatusBadge } from "./common";
+import { EmptyState, PageHeader, StatusBadge, toCount } from "./common";
 
 /** fx = 1: on a line that follows the vaccines, "used" was typed by hand instead of the suggested number */
 type Row = { good: number; openVial: number; vvm: number; expired: number; broken: number; fx?: number };
@@ -113,12 +113,15 @@ function LateEntry({ dcc }: { dcc: Location }) {
       .from("periods")
       .select("period")
       .eq("status", "CLOSED")
-      .then(({ data }) => {
-        if (alive) setClosed((data ?? []).map((p) => p.period as string));
+      .then(({ data, error }) => {
+        if (!alive) return;
+        if (error) toast.error(errText(t, error));
+        setClosed((data ?? []).map((p) => p.period as string));
       });
     return () => {
       alive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const days = useMemo(() => (closed ? allDays.filter((d) => !closed.includes(d.slice(0, 7))) : []), [allDays, closed]);
@@ -134,8 +137,9 @@ function LateEntry({ dcc }: { dcc: Location }) {
       .gte("tran_date", days[days.length - 1])
       .lt("tran_date", TODAY)
       .neq("status", "CANCELLED")
-      .then(({ data }) => {
+      .then(({ data, error }) => {
         if (!alive) return;
+        if (error) toast.error(errText(t, error));
         const set = new Set((data ?? []).map((r) => String(r.tran_date).slice(0, 10)));
         setEntered(set);
         // jump to the newest missed day, unless one is already picked
@@ -144,6 +148,7 @@ function LateEntry({ dcc }: { dcc: Location }) {
     return () => {
       alive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fid, days, version]);
 
   if (!can("usage.late_entry")) return <Card><EmptyState icon={Lock} title={t("use.lateNoPerm")} /></Card>;
@@ -313,7 +318,8 @@ function UsageForm({
       .eq("tran_date", day)
       .neq("status", "CANCELLED")
       .maybeSingle()
-      .then(({ data }) => {
+      .then(({ data, error }) => {
+        if (alive && error) toast.error(errText(t, error));
         if (!alive || !data) return;
         type L = { good: number; waste_open_vial: number; waste_vvm: number; waste_expired: number; waste_broken: number; item_id: number };
         const next: Record<string, Row> = {};
@@ -330,6 +336,7 @@ function UsageForm({
     return () => {
       alive = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [facility.id, day, draftKey]);
 
   const store = (next: Record<string, Row>) => {
@@ -366,7 +373,9 @@ function UsageForm({
         const r = follow && !input.fx ? { ...input, good: follow.base } : input;
         const wasted = WASTE.reduce((s, k) => s + (r[k] ?? 0), 0);
         const total = r.good + wasted;
-        const stock = stockFor(it.id);
+        // a correction replaces the saved usage, so what it took counts as available again
+        const back = saved?.rows[it.id] ? saved.rows[it.id].good + WASTE.reduce((s, k) => s + (saved.rows[it.id][k] ?? 0), 0) : 0;
+        const stock = stockFor(it.id) + back;
         return {
           it, r, wasted, total, vials: opened(it, r), stock, over: total > stock,
           follow: follow && { from: follow.from.map((x) => itemById(x).name).join(", "), changed: !!input.fx },
@@ -378,7 +387,7 @@ function UsageForm({
       ];
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, picked, facility.id],
+    [rows, picked, facility.id, saved],
   );
 
   const lines = calc.filter((c) => c.total > 0);
@@ -408,23 +417,30 @@ function UsageForm({
       setStep("form");
       return;
     }
-    const p_lines = lines.map((c) => ({
-      item_id: itemDb(c.it.id),
-      good: c.r.good,
-      waste_open_vial: c.r.openVial,
-      waste_vvm: c.r.vvm,
-      waste_expired: c.r.expired,
-      waste_broken: c.r.broken,
-    }));
     setBusy(true);
-    const sb = supabaseBrowser();
-    const { error } = saved
-      ? await sb.rpc("rpc_usage_edit", { p_txn: saved.txnId, p_lines })
-      : await sb.rpc("rpc_usage_save", {
-          p_lines,
-          p_facility: lateDate ? locDb(facility.id) : null,
-          p_date: lateDate ?? null,
-        });
+    let error: Parameters<typeof errText>[1] = null;
+    try {
+      const p_lines = lines.map((c) => ({
+        item_id: itemDb(c.it.id),
+        good: c.r.good,
+        waste_open_vial: c.r.openVial,
+        waste_vvm: c.r.vvm,
+        waste_expired: c.r.expired,
+        waste_broken: c.r.broken,
+      }));
+      const sb = supabaseBrowser();
+      ({ error } = saved
+        ? await sb.rpc("rpc_usage_edit", { p_txn: saved.txnId, p_lines })
+        : await sb.rpc("rpc_usage_save", {
+            p_lines,
+            p_facility: lateDate ? locDb(facility.id) : null,
+            p_date: lateDate ?? null,
+          }));
+    } catch (e) {
+      setBusy(false);
+      setStep("form");
+      return toast.error(thrownText(t, e));
+    }
     setBusy(false);
     if (error) {
       setStep("form");
@@ -734,7 +750,7 @@ function NumField({
         // select on focus so a new number replaces the old one; a wheel scroll must not change a count
         onFocus={(e) => e.currentTarget.select()}
         onWheel={(e) => e.currentTarget.blur()}
-        onChange={(e) => onChange(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+        onChange={(e) => onChange(toCount(e.target.value))}
         className={cn("h-9 px-2 text-right tabular", strong ? "border-primary/40 bg-primary/5 font-medium" : "bg-muted/20")}
       />
     </label>

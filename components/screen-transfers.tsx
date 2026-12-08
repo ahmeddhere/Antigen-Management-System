@@ -5,14 +5,15 @@ import { ArrowRightLeft, Check, Inbox, Loader2, PackageCheck, Plus, Scale, Searc
 import { toast } from "sonner";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { itemDb, locDb } from "@/lib/live";
-import { errText } from "@/lib/errors";
+import { errText, thrownText } from "@/lib/errors";
+import { readStored, writeStored } from "@/lib/store";
 import { useSession } from "@/lib/session";
 import { useT } from "@/lib/i18n";
 import {
   discrepanciesInScope, fefoLot, incomingFor, lotsOf, myRequests, requestsToApprove, sendTargets, transfersInScope,
 } from "@/lib/data";
 import {
-  regionId, antigens, batchById, childrenOf, daysUntil, followTotals, isTiedDiluent, itemById, items, locById, placeKind, TODAY,
+  regionId, antigens, batchById, batches, childrenOf, daysUntil, followTotals, isTiedDiluent, itemById, items, locById, placeKind, TODAY,
   type Discrepancy, type StockRequest, type Transfer,
 } from "@/lib/model";
 import { date, dateTime, num } from "@/lib/format";
@@ -28,7 +29,7 @@ import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, Table
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { EmptyState, PageHeader, StatusBadge, VialDoseInput, type Tone } from "./common";
+import { EmptyState, FieldError, PageHeader, StatusBadge, VialDoseInput, toCount, type Tone } from "./common";
 import { VVM } from "./vvm";
 
 type Tab = "incoming" | "requests" | "send" | "distribution" | "receive" | "discrepancies" | "history";
@@ -173,15 +174,17 @@ function ConfirmDialog({ tr, onClose, onDone }: { tr: Transfer; onClose: () => v
                   </div>
                   <VialDoseInput itemId={l.itemId} value={got[i]} max={l.vials} label={t("in.received")} onChange={(v) => setGot((g) => g.map((x, j) => (j === i ? v : x)))} />
                 </div>
+                {got[i] > l.vials && <FieldError className="mt-2">{t("val.overStock", { n: num(l.vials) })}</FieldError>}
                 {diff > 0 && (
                   <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-warning/30 pt-3">
                     <StatusBadge tone="warning">{t("in.missing", { n: diff })}</StatusBadge>
                     <Select value={reason[i] ?? ""} onValueChange={(v) => setReason((r) => ({ ...r, [i]: v }))}>
-                      <SelectTrigger className="w-48" aria-label={t("in.reason")}><SelectValue placeholder={t("in.reason")} /></SelectTrigger>
+                      <SelectTrigger className="w-48" aria-label={t("in.reason")} aria-invalid={!reason[i] || undefined}><SelectValue placeholder={t("in.reason")} /></SelectTrigger>
                       <SelectContent>
                         {(["MISSING", "DAMAGED", "WRONG_ITEM", "OTHER"] as const).map((x) => <SelectItem key={x} value={x}>{t(`disc.${x}`)}</SelectItem>)}
                       </SelectContent>
                     </Select>
+                    {!reason[i] && <FieldError>{t("val.reasonPick")}</FieldError>}
                   </div>
                 )}
               </div>
@@ -335,6 +338,8 @@ function ReviewDialog({ req, onClose, onDecide }: { req: StockRequest; onClose: 
   const extra = shownFollow.map(([id]) => ({ item_id: itemDb(id), vials: followVials(id) })).filter((x) => x.vials > 0);
   const haveVials = (itemId: string) => Math.floor(lotsOf(location!.id).filter((x) => x.itemId === itemId && daysUntil(x.expiry) >= 0).reduce((s, x) => s + x.doses, 0) / itemById(itemId).packSize);
   const followOver = shownFollow.some(([id]) => followVials(id) > haveVials(id));
+  const mainOver = req.lines.some((l, i) => approved[i] > haveVials(l.itemId));
+  const noneApproved = approved.every((a) => a === 0);
   // reject only marks the request; approve also sends the stock and adds it to the requester's store
   const decide = async (reject: boolean) => {
     setBusy(true);
@@ -358,14 +363,18 @@ function ReviewDialog({ req, onClose, onDecide }: { req: StockRequest; onClose: 
         {req.note && <blockquote className="rounded-lg border-l-2 border-primary bg-muted/50 px-3 py-2 text-sm">{req.note}</blockquote>}
         <div className="divide-y">
           {req.lines.map((l, i) => {
-            const avail = Math.floor(lotsOf(location!.id).filter((x) => x.itemId === l.itemId).reduce((s, x) => s + x.doses, 0) / itemById(l.itemId).packSize);
+            // only lots in date are sent (rpc_request_approve_send), so only they count
+            const avail = haveVials(l.itemId);
             return (
               <div key={i} className="flex flex-wrap items-center justify-between gap-3 py-3">
                 <div>
                   <p className="font-medium">{itemById(l.itemId).name}</p>
                   <p className="text-xs text-muted-foreground">{t("rq.askedFor", { n: l.vials })} · {t("rq.youHave", { n: num(avail) })}</p>
                 </div>
-                <VialDoseInput itemId={l.itemId} value={approved[i]} max={avail} onChange={(v) => setApproved((a) => a.map((x, j) => (j === i ? v : x)))} />
+                <div className="grid justify-items-end gap-1">
+                  <VialDoseInput itemId={l.itemId} value={approved[i]} max={avail} onChange={(v) => setApproved((a) => a.map((x, j) => (j === i ? v : x)))} />
+                  {approved[i] > avail && <FieldError>{t("val.overStock", { n: num(avail) })}</FieldError>}
+                </div>
               </div>
             );
           })}
@@ -393,14 +402,18 @@ function ReviewDialog({ req, onClose, onDecide }: { req: StockRequest; onClose: 
                     )}
                   </p>
                 </div>
-                <VialDoseInput itemId={id} value={v} max={have} onChange={(n) => setFixed((x) => ({ ...x, [id]: n }))} />
+                <div className="grid justify-items-end gap-1">
+                  <VialDoseInput itemId={id} value={v} max={have} onChange={(n) => setFixed((x) => ({ ...x, [id]: n }))} />
+                  {v > have && <FieldError>{t("val.overStock", { n: num(have) })}</FieldError>}
+                </div>
               </div>
             );
           })}
         </div>
+        {noneApproved && <FieldError>{t("val.approveSome")}</FieldError>}
         <DialogFooter className="sm:justify-between">
           <Button variant="ghost" className="text-destructive hover:text-destructive" disabled={busy} onClick={() => decide(true)}><X /> {t("rq.reject")}</Button>
-          <Button disabled={busy || approved.every((a) => a === 0) || followOver} onClick={() => decide(false)}>
+          <Button disabled={busy || noneApproved || mainOver || followOver} onClick={() => decide(false)}>
             {busy ? <Loader2 className="animate-spin" /> : <Check />} {t("rq.approveSend")}
           </Button>
         </DialogFooter>
@@ -442,6 +455,8 @@ function NewRequestDialog({ open, onClose }: { open: boolean; onClose: () => voi
                   <NumInput value={l.vials} label={`${itemById(l.itemId).name} ${t("col.vials")}`} onChange={(v) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, vials: v } : x)))} />
                   <span className="text-right text-sm tabular text-muted-foreground">{num(l.vials * itemById(l.itemId).packSize)}</span>
                   <RemoveLine disabled={lines.length < 2} onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} />
+                  {l.vials > 0 && !l.itemId && <FieldError className="col-span-4">{t("val.pickItem")}</FieldError>}
+                  {!!l.itemId && l.vials <= 0 && lines.length > 1 && <FieldError className="col-span-4">{t("val.qtyPositive")}</FieldError>}
                 </li>
               ))}
             </ul>
@@ -449,22 +464,31 @@ function NewRequestDialog({ open, onClose }: { open: boolean; onClose: () => voi
           <Button variant="outline" className="justify-self-start" onClick={() => setLines((ls) => [...ls, { itemId: "", vials: 0 }])}><Plus /> {t("action.addLine")}</Button>
           <div className="grid gap-2">
             <Label htmlFor="rq-note">{t("rq.note")}</Label>
-            <Textarea id="rq-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("rq.notePh")} rows={2} />
+            <Textarea id="rq-note" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} placeholder={t("rq.notePh")} rows={2} />
           </div>
         </div>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("action.cancel")}</Button>
           <Button
-            disabled={busy || !lines.some((l) => l.itemId && l.vials > 0) || lines.some((l) => l.vials > 0 && !l.itemId)}
+            disabled={
+              busy || !lines.some((l) => l.itemId && l.vials > 0) || lines.some((l) => l.vials > 0 && !l.itemId) ||
+              (lines.length > 1 && lines.some((l) => l.itemId && l.vials <= 0))
+            }
             onClick={async () => {
               // one line per item: the request keeps a single amount per item
               const byItem = new Map<string, number>();
               lines.forEach((l) => l.vials > 0 && byItem.set(l.itemId, (byItem.get(l.itemId) ?? 0) + l.vials));
               setBusy(true);
-              const { error } = await supabaseBrowser().rpc("rpc_request_create", {
-                p_lines: [...byItem].map(([itemId, vials]) => ({ item_id: itemDb(itemId), vials })),
-                p_note: note || null,
-              });
+              let error: Parameters<typeof errText>[1];
+              try {
+                ({ error } = await supabaseBrowser().rpc("rpc_request_create", {
+                  p_lines: [...byItem].map(([itemId, vials]) => ({ item_id: itemDb(itemId), vials })),
+                  p_note: note.trim() || null,
+                }));
+              } catch (e) {
+                setBusy(false);
+                return toast.error(thrownText(t, e));
+              }
               setBusy(false);
               if (error) return toast.error(errText(t, error));
               toast.success(t("rq.sent"));
@@ -541,7 +565,8 @@ function NumInput({ value, onChange, max, label }: { value: number; onChange: (v
       aria-invalid={(max !== undefined && value > max) || undefined}
       value={value || ""}
       placeholder="0"
-      onChange={(e) => onChange(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+      onChange={(e) => onChange(toCount(e.target.value))}
+      onWheel={(e) => e.currentTarget.blur()}
       className="h-9 w-full text-right tabular"
     />
   );
@@ -665,20 +690,38 @@ function SendForm() {
   const filledLines = lines.filter((l) => l.vials > 0);
   const totalVials = filledLines.reduce((s, l) => s + l.vials, 0);
   const totalDoses = filledLines.reduce((s, l) => s + l.vials * itemById(l.itemId).packSize, 0);
-  const anyOver = lines.some((l) => l.vials > available(l));
+  // the same lot on two lines draws on one balance: check the sum per lot
+  const perLot = new Map<string, number>();
+  filledLines.forEach((l) => l.batchId && perLot.set(l.batchId, (perLot.get(l.batchId) ?? 0) + l.vials));
+  const lotOver = (l: SendLine) => !!l.batchId && (perLot.get(l.batchId) ?? 0) > available(l);
+  const lotExpired = (l: SendLine) => !!l.batchId && daysUntil(batchById(l.batchId).expiry) < 0;
+  const lineError = (l: SendLine) =>
+    l.vials <= 0 ? null
+    : !l.itemId ? t("val.pickItem")
+    : !l.batchId ? t("val.pickLot")
+    : lotExpired(l) ? t("val.lotExpired")
+    : lotOver(l) ? t("val.overStock", { n: num(available(l)) })
+    : null;
+  const anyOver = filledLines.some(lotOver);
   const samePlace = mode === "redist" && !!fromId && fromId === toId;
   const invalid =
     !toId || (mode === "redist" && !fromId) || samePlace || !filledLines.length || anyOver ||
-    filledLines.some((l) => !l.itemId || !l.batchId) || (needsRequest && !requestId);
+    filledLines.some((l) => !!lineError(l)) || (needsRequest && !requestId);
 
   async function submit() {
     setBusy(true);
-    const { error } = await supabaseBrowser().rpc("rpc_dispatch", {
-      p_to: locDb(toId),
-      p_lines: filledLines.map((l) => ({ batch_id: Number(l.batchId), vials: l.vials })),
-      p_request: mode === "normal" && requestId ? Number(requestId) : null,
-      p_from: mode === "redist" ? locDb(fromId) : null,
-    });
+    let error: Parameters<typeof errText>[1];
+    try {
+      ({ error } = await supabaseBrowser().rpc("rpc_dispatch", {
+        p_to: locDb(toId),
+        p_lines: filledLines.map((l) => ({ batch_id: Number(l.batchId), vials: l.vials })),
+        p_request: mode === "normal" && requestId ? Number(requestId) : null,
+        p_from: mode === "redist" ? locDb(fromId) : null,
+      }));
+    } catch (e) {
+      setBusy(false);
+      return toast.error(thrownText(t, e));
+    }
     setBusy(false);
     if (error) return toast.error(errText(t, error));
     toast.success(t("send.done", { place: locById(toId).name }));
@@ -708,9 +751,13 @@ function SendForm() {
             <ReadOnlyBox>{location.name}</ReadOnlyBox>
           )}
         </Field>
-        <Field label={t("send.to")} hint={mode === "normal" ? t("send.toHint") : undefined}>
+        <Field
+          label={t("send.to")}
+          hint={mode === "normal" ? t("send.toHint") : undefined}
+          error={!toId && filledLines.length > 0 ? t("val.pickPlace") : undefined}
+        >
           <Select value={toId} onValueChange={(v) => { setToId(v); setRequestId(""); }}>
-            <SelectTrigger className="w-full min-w-0" aria-label={t("send.to")}><SelectValue placeholder={t("admin.pickPlace")} /></SelectTrigger>
+            <SelectTrigger className="w-full min-w-0" aria-label={t("send.to")} aria-invalid={(!toId && filledLines.length > 0) || undefined}><SelectValue placeholder={t("admin.pickPlace")} /></SelectTrigger>
             <SelectContent>{targets.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent>
           </Select>
         </Field>
@@ -757,7 +804,8 @@ function SendForm() {
                     <SelectTrigger className="w-full min-w-0 font-mono text-xs" aria-label={t("col.lot")}><SelectValue placeholder={t("pick.lot")} /></SelectTrigger>
                     <SelectContent>
                       {lotOptions(l.itemId).map((o) => (
-                        <SelectItem key={o.batchId} value={o.batchId} className="font-mono text-xs">
+                        // an expired lot is wasted, never sent (the database refuses it too)
+                        <SelectItem key={o.batchId} value={o.batchId} disabled={daysUntil(o.expiry) < 0} className="font-mono text-xs">
                           {o.lot} · {date(o.expiry)}
                         </SelectItem>
                       ))}
@@ -768,12 +816,13 @@ function SendForm() {
                   <span className="text-sm tabular text-muted-foreground">{num(av)}</span>
                 </Cell>
                 <Cell label={t("col.vials")}>
-                  <NumInput value={l.vials} max={av} label={`${itemById(l.itemId).name} ${t("col.vials")}`} onChange={(v) => setVials(i, v)} />
+                  <NumInput value={l.vials} max={lotOver(l) ? 0 : undefined} label={`${itemById(l.itemId).name} ${t("col.vials")}`} onChange={(v) => setVials(i, v)} />
                 </Cell>
                 <Cell label={t("col.doses")} end>
-                  <span className={cn("text-sm tabular", l.vials > av ? "text-destructive" : "text-muted-foreground")}>{num(l.vials * itemById(l.itemId).packSize)}</span>
+                  <span className={cn("text-sm tabular", lotOver(l) ? "text-destructive" : "text-muted-foreground")}>{num(l.vials * itemById(l.itemId).packSize)}</span>
                 </Cell>
                 <RemoveLine onClick={() => removeLine(i)} />
+                {lineError(l) && <FieldError className="col-span-2 md:col-span-6 md:text-right">{lineError(l)}</FieldError>}
               </LineRow>
             );
           })}
@@ -799,12 +848,25 @@ function SendForm() {
 }
 
 /* ---------------- Monthly distribution (Region) ---------------- */
+const DIST_DRAFT = "epi.dist.draft";
+type Grid = Record<string, Record<string, number>>;
+/** the grid and the typed-over numbers kept on this device by "Save draft" until they are sent */
+function distDraft(): { grid: Grid; fixed: Grid } {
+  try {
+    const d = JSON.parse(readStored(DIST_DRAFT) ?? "{}");
+    return { grid: d.grid ?? {}, fixed: d.fixed ?? {} };
+  } catch {
+    return { grid: {}, fixed: {} };
+  }
+}
+
 function Distribution() {
   const { t } = useT();
   const places = childrenOf(regionId()).filter((l) => l.active);
-  const [grid, setGrid] = useState<Record<string, Record<string, number>>>({});
+  // the screen renders on the client after the session loads, so the draft can be read here
+  const [grid, setGrid] = useState<Grid>(() => distDraft().grid);
   // diluent and supply numbers the user typed over the suggested ones
-  const [fixed, setFixed] = useState<Record<string, Record<string, number>>>({});
+  const [fixed, setFixed] = useState<Grid>(() => distDraft().fixed);
   const [q, setQ] = useState("");
   const set = (p: string, i: string, v: number) => setGrid((g) => ({ ...g, [p]: { ...(g[p] ?? {}), [i]: v } }));
   const setFix = (p: string, i: string, v: number | undefined) =>
@@ -821,7 +883,8 @@ function Distribution() {
     antigens.some((a) => a.id === i) ? (grid[p]?.[i] ?? 0) : (fixed[p]?.[i] ?? suggested(p).get(i)?.packs ?? 0);
   const columns = [...antigens, ...followers];
   const colTotal = (i: string) => places.reduce((s, p) => s + value(p.id, i), 0);
-  const regionVials = (i: string) => packsOf(i, lotsOf(regionId()).filter((l) => l.itemId === i).reduce((s, l) => s + l.doses, 0));
+  // what can go out: whole vials of lots still in date, counted per lot the way dispatchAll takes them
+  const regionVials = (i: string) => lotsOf(regionId()).filter((l) => l.itemId === i && daysUntil(l.expiry) > 0).reduce((s, l) => s + packsOf(i, l.doses), 0);
   const rowTotal = (p: string) => antigens.reduce((a, it) => a + (grid[p]?.[it.id] ?? 0), 0);
   const filled = places.filter((p) => rowTotal(p.id) > 0).length;
   const totalVials = places.reduce((s, p) => s + rowTotal(p.id), 0);
@@ -852,25 +915,47 @@ function Distribution() {
     const batchRef = crypto.randomUUID();
     let ok = 0;
     const failed: string[] = [];
+    const sent: string[] = [];
     for (const p of places) {
       // nothing goes to a place with no vaccine vials; its diluent and supplies are as shown in the grid
       if (!rowTotal(p.id)) continue;
+      const before = new Map(left);
+      let short: string | null = null;
       const lines = columns.flatMap((it) => {
         const v = value(p.id, it.id);
-        return v > 0 ? take(it.id, v) : [];
+        if (v <= 0) return [];
+        const got = take(it.id, v);
+        if (got.reduce((n, x) => n + x.vials, 0) < v) short ??= it.name;
+        return got;
       });
+      // a place gets its whole row or nothing, never a silent part of it
+      if (short) {
+        before.forEach((v, k) => left.set(k, v));
+        failed.push(t("val.distShort", { item: short, place: p.name }));
+        continue;
+      }
       if (!lines.length) continue;
-      const { error } = await supabaseBrowser().rpc("rpc_dispatch", { p_to: locDb(p.id), p_lines: lines, p_batch_ref: batchRef });
-      if (error) failed.push(`${p.name}: ${errText(t, error)}`);
-      else ok++;
+      try {
+        const { error } = await supabaseBrowser().rpc("rpc_dispatch", { p_to: locDb(p.id), p_lines: lines, p_batch_ref: batchRef });
+        if (error) failed.push(`${p.name}: ${errText(t, error)}`);
+        else {
+          ok++;
+          sent.push(p.id);
+        }
+      } catch (e) {
+        failed.push(`${p.name}: ${thrownText(t, e)}`);
+      }
+      if (!sent.includes(p.id)) before.forEach((v, k) => left.set(k, v));
     }
     setBusy(false);
     if (ok) toast.success(t("dist.done", { n: ok }));
-    if (failed.length) toast.error(failed.join("\n"));
-    if (!failed.length) {
-      setGrid({});
-      setFixed({});
-    }
+    if (failed.length) toast.error(failed.join("\n"), { duration: 15000 });
+    // rows that went out are cleared; rows that failed stay so they can be fixed and sent again
+    const keep = (g: Grid) => Object.fromEntries(Object.entries(g).filter(([id]) => !sent.includes(id)));
+    const next = { grid: keep(grid), fixed: keep(fixed) };
+    setGrid(next.grid);
+    setFixed(next.fixed);
+    writeStored(DIST_DRAFT, Object.values(next.grid).some((r) => Object.values(r).some((v) => v > 0)) ? JSON.stringify(next) : null);
     await reload();
   }
 
@@ -950,7 +1035,17 @@ function Distribution() {
       </div>
 
       <FormFooter
-        left={<Button variant="outline" onClick={() => toast.success(t("dist.saved"))}>{t("dist.saveDraft")}</Button>}
+        left={
+          <Button
+            variant="outline"
+            onClick={() => {
+              writeStored(DIST_DRAFT, JSON.stringify({ grid, fixed }));
+              toast.success(t("dist.saved"));
+            }}
+          >
+            {t("dist.saveDraft")}
+          </Button>
+        }
         stats={<>
           <FooterStat label={t("dist.filled")} value={`${filled} / ${places.length}`} />
           <FooterStat label={t("col.vials")} value={num(totalVials)} danger={over} />
@@ -976,18 +1071,39 @@ function Receive() {
   const [busy, setBusy] = useState(false);
   const [source, setSource] = useState("");
   const [lines, setLines] = useState<RcvLine[]>([blankRcv()]);
-  const valid = !!source && lines.every((l) => l.itemId && l.lot && l.expiry && l.vials > 0);
   const started = lines.some((l) => l.itemId || l.lot || l.expiry || l.vials > 0);
+  // what is wrong with one line, shown under it once anything on it is filled in
+  const lineError = (l: RcvLine, i: number) => {
+    if (!(l.itemId || l.lot || l.expiry || l.vials > 0)) return lines.length > 1 && started ? t("val.pickItem") : null;
+    const lot = l.lot.trim();
+    if (!l.itemId) return t("val.pickItem");
+    if (!lot) return t("err.LOT_REQUIRED");
+    if (!l.expiry) return t("err.EXPIRY_REQUIRED");
+    if (daysUntil(l.expiry) <= 0) return t("val.expiryPast");
+    if (l.vials <= 0) return t("val.qtyPositive");
+    // a lot already on record keeps its expiry; two lines of the same lot must agree
+    const known = batches.find((b) => b.itemId === l.itemId && b.lot === lot);
+    if (known && known.expiry !== l.expiry) return t("err.LOT_EXPIRY_MISMATCH");
+    if (lines.some((o, j) => j !== i && o.itemId === l.itemId && o.lot.trim() === lot && o.expiry && o.expiry !== l.expiry)) return t("val.dupLot");
+    return null;
+  };
+  const valid = !!source && lines.every((l, i) => !lineError(l, i)) && lines.some((l) => l.vials > 0);
   const upd = (i: number, patch: Partial<RcvLine>) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   const totalVials = lines.reduce((s, l) => s + l.vials, 0);
   const totalDoses = lines.reduce((s, l) => s + l.vials * itemById(l.itemId).packSize, 0);
 
   async function submit() {
     setBusy(true);
-    const { error } = await supabaseBrowser().rpc("rpc_receive", {
-      p_lines: lines.map((l) => ({ item_id: itemDb(l.itemId), lot: l.lot, expiry: l.expiry, vials: l.vials })),
-      p_source: source === "other" ? t("rcv.other") : source,
-    });
+    let error: Parameters<typeof errText>[1];
+    try {
+      ({ error } = await supabaseBrowser().rpc("rpc_receive", {
+        p_lines: lines.map((l) => ({ item_id: itemDb(l.itemId), lot: l.lot.trim(), expiry: l.expiry, vials: l.vials })),
+        p_source: source === "other" ? t("rcv.other") : source,
+      }));
+    } catch (e) {
+      setBusy(false);
+      return toast.error(thrownText(t, e));
+    }
     setBusy(false);
     if (error) return toast.error(errText(t, error));
     toast.success(t("rcv.done", { n: lines.length }));
@@ -998,9 +1114,9 @@ function Receive() {
   return (
     <Card className="gap-0 py-0">
       <FormFields>
-        <Field label={t("rcv.source")}>
+        <Field label={t("rcv.source")} error={started && !source ? t("val.pickSource") : undefined}>
           <Select value={source} onValueChange={setSource}>
-            <SelectTrigger className="w-full min-w-0" aria-label={t("rcv.source")}><SelectValue placeholder={t("pick.source")} /></SelectTrigger>
+            <SelectTrigger className="w-full min-w-0" aria-label={t("rcv.source")} aria-invalid={(started && !source) || undefined}><SelectValue placeholder={t("pick.source")} /></SelectTrigger>
             <SelectContent>
               {["UNICEF", "Federal MoH", "WHO"].map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
               <SelectItem value="other">{t("rcv.other")}</SelectItem>
@@ -1026,7 +1142,7 @@ function Receive() {
               </Select>
             </Cell>
             <Cell label={t("col.lot")} wide>
-              <Input value={l.lot} onChange={(e) => upd(i, { lot: e.target.value.toUpperCase() })} placeholder="PT2512-A" aria-label={t("col.lot")} className="h-9 font-mono text-xs" />
+              <Input value={l.lot} maxLength={40} onChange={(e) => upd(i, { lot: e.target.value.toUpperCase() })} placeholder="PT2512-A" aria-label={t("col.lot")} className="h-9 font-mono text-xs" />
             </Cell>
             <Cell label={t("col.expiry")} wide>
               <Input
@@ -1045,6 +1161,7 @@ function Receive() {
               <span className="text-sm tabular text-muted-foreground">{num(l.vials * itemById(l.itemId).packSize)}</span>
             </Cell>
             <RemoveLine disabled={lines.length < 2} onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} />
+            {started && lineError(l, i) && <FieldError className="col-span-2 md:col-span-6 md:text-right">{lineError(l, i)}</FieldError>}
           </LineRow>
         ))}
       </ul>
@@ -1056,7 +1173,7 @@ function Receive() {
           <FooterStat label={t("col.vials")} value={num(totalVials)} />
           <FooterStat label={t("col.doses")} value={num(totalDoses)} />
         </>}
-        note={started && !valid ? t("rcv.fillAll") : t("rcv.sub")}
+        note={started && !valid ? t("val.fixLines") : t("rcv.sub")}
       >
         <Button disabled={!valid || busy} onClick={submit}>
           {busy && <Loader2 className="animate-spin" />}
