@@ -98,6 +98,17 @@ export function EmptyState({ icon: Icon, title, description, action, className }
   );
 }
 
+/** the largest count one field takes; the database refuses more (app.max_qty) */
+export const MAX_QTY = 1_000_000;
+/** a typed count: whole, not negative, not above MAX_QTY */
+export const toCount = (raw: string) => Math.min(MAX_QTY, Math.max(0, Math.floor(Number(raw) || 0)));
+
+/** A short message under a field that says what is wrong with it. */
+export function FieldError({ id, children, className }: { id?: string; children?: ReactNode; className?: string }) {
+  if (!children) return null;
+  return <p id={id} role="alert" className={cn("text-xs text-destructive", className)}>{children}</p>;
+}
+
 /** User types whole vials (packs); the dose equivalent shows next to it. */
 export function VialDoseInput({
   itemId, value, onChange, max, label, className,
@@ -118,7 +129,8 @@ export function VialDoseInput({
           aria-invalid={over || undefined}
           value={value || ""}
           placeholder="0"
-          onChange={(e) => onChange(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+          onChange={(e) => onChange(toCount(e.target.value))}
+          onWheel={(e) => e.currentTarget.blur()}
           className="h-9 w-28 pr-12 text-right tabular"
         />
         <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs text-muted-foreground">{packWord}</span>

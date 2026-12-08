@@ -6,6 +6,10 @@ import { callerAdmin, supabaseService } from "@/lib/supabase/admin";
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ROLES = ["ADMIN", "REGION", "DCC", "FACILITY"];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// same rule as rpc_profile_update
+const PHONE_RE = /^\+?[0-9 ()-]{6,20}$/;
+// bcrypt reads at most 72 bytes; a longer password would be cut without telling anyone
+const PASSWORD_MAX = 72;
 
 const fail = (code: string, status = 400, detail?: string) => NextResponse.json({ code, detail }, { status });
 
@@ -40,29 +44,44 @@ export async function POST(request: Request) {
   if ("error" in me) return fail(me.error, me.status);
 
   const b = await request.json().catch(() => null);
-  const email = String(b?.email ?? "").trim().toLowerCase();
-  const password = String(b?.password ?? "");
-  if (!EMAIL_RE.test(email)) return fail("INVALID_EMAIL");
-  if (password.length < 8) return fail("WEAK_PASSWORD");
-  if (!String(b?.full_name ?? "").trim()) return fail("NAME_REQUIRED");
-  if (!ROLES.includes(b?.role)) return fail("INVALID_ROLE");
+  if (!b || typeof b !== "object") return fail("INVALID_INPUT");
+  const email = String(b.email ?? "").trim().toLowerCase();
+  const password = String(b.password ?? "");
+  const fullName = String(b.full_name ?? "").trim();
+  const phone = b.phone ? String(b.phone).trim() : "";
+  const locationId = Number(b.location_id);
+  if (!EMAIL_RE.test(email) || email.length > 254) return fail("INVALID_EMAIL");
+  if (password.length < 8 || new TextEncoder().encode(password).length > PASSWORD_MAX) return fail("WEAK_PASSWORD");
+  if (!fullName) return fail("NAME_REQUIRED");
+  if (fullName.length > 100) return fail("TOO_LONG");
+  if (phone && !PHONE_RE.test(phone)) return fail("INVALID_PHONE");
+  if (!ROLES.includes(b.role)) return fail("INVALID_ROLE");
+  if (!Number.isInteger(locationId) || locationId <= 0) return fail("LOCATION_REQUIRED");
 
   const sb = supabaseService();
+  // check the place before an account exists, so a bad place never leaves a half-made account
+  const { data: place, error: placeErr } = await sb.from("locations").select("level, is_active").eq("id", locationId).maybeSingle();
+  if (placeErr) return fail("PROFILE_ERROR", 500, placeErr.message);
+  if (!place) return fail("LOCATION_REQUIRED");
+  if (!place.is_active) return fail("PARENT_INACTIVE");
+  const levelFor: Record<string, string> = { ADMIN: "REGION", REGION: "REGION", DCC: "DCC", FACILITY: "FACILITY" };
+  if (levelFor[b.role] !== place.level) return fail("ROLE_LOCATION_MISMATCH");
+
   const { data: created, error } = await sb.auth.admin.createUser({
     email,
     password,
     email_confirm: true,
-    user_metadata: { full_name: String(b.full_name).trim() },
+    user_metadata: { full_name: fullName },
   });
   if (error || !created.user) return fail(error?.message?.toLowerCase().includes("already") ? "EMAIL_TAKEN" : "AUTH_ERROR", 400, error?.message);
 
   const { error: pErr } = await sb.from("profiles").insert({
     id: created.user.id,
     email,
-    full_name: String(b.full_name).trim(),
-    phone: b.phone ? String(b.phone).trim() : null,
+    full_name: fullName,
+    phone: phone || null,
     role: b.role,
-    location_id: Number(b.location_id),
+    location_id: locationId,
     is_active: b.is_active !== false,
   });
   if (pErr) {
@@ -87,19 +106,29 @@ export async function PATCH(request: Request) {
 
   if (b?.email !== undefined) {
     const email = String(b.email).trim().toLowerCase();
-    if (!EMAIL_RE.test(email)) return fail("INVALID_EMAIL");
+    if (!EMAIL_RE.test(email) || email.length > 254) return fail("INVALID_EMAIL");
     changes.email = email;
     changes.email_confirm = true;
   }
   if (b?.password !== undefined) {
-    if (String(b.password).length < 8) return fail("WEAK_PASSWORD");
+    const pw = String(b.password);
+    if (pw.length < 8 || new TextEncoder().encode(pw).length > PASSWORD_MAX) return fail("WEAK_PASSWORD");
     changes.password = String(b.password);
   }
   if (!changes.email && !changes.password) return fail("NOTHING_TO_CHANGE");
 
+  const { data: prof, error: findErr } = await sb.from("profiles").select("email").eq("id", id).maybeSingle();
+  if (findErr) return fail("PROFILE_ERROR", 500, findErr.message);
+  if (!prof) return fail("NOT_FOUND", 404);
+  if (changes.email && changes.email === prof.email && !changes.password) return fail("NOTHING_TO_CHANGE");
+
   const { error } = await sb.auth.admin.updateUserById(id, changes);
   if (error) return fail(error.message.toLowerCase().includes("already") ? "EMAIL_TAKEN" : "AUTH_ERROR", 400, error.message);
-  if (changes.email) await sb.from("profiles").update({ email: changes.email }).eq("id", id);
+  if (changes.email) {
+    // the sign-in email changed: the profile must say the same, or the screens show the old address
+    const { error: pErr } = await sb.from("profiles").update({ email: changes.email }).eq("id", id);
+    if (pErr) return fail(pErr.code === "23505" ? "EMAIL_TAKEN" : "PROFILE_ERROR", 400, pErr.message);
+  }
   await audit(me.id, changes.password ? "user.password_reset" : "user.email", id, changes.email ? { email: changes.email } : null);
   return NextResponse.json({ ok: true });
 }

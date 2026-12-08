@@ -11,7 +11,7 @@ import { useSession } from "@/lib/session";
 import { useT } from "@/lib/i18n";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { itemDb, locDb } from "@/lib/live";
-import { errText } from "@/lib/errors";
+import { errText, thrownText } from "@/lib/errors";
 import {
   regionId, TODAY, audit, batches, childrenOf, facilitiesMissingUsage, discrepancies, itemById, items, locById,
   locations, periods, placeKind, roleLabel, rules, transfers, users, type Item, type ItemType, type Location, type SupplyRule, type User,
@@ -31,7 +31,7 @@ import { Separator } from "@/components/ui/separator";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { EmptyState, PageHeader, StatusBadge } from "./common";
+import { EmptyState, FieldError, PageHeader, StatusBadge } from "./common";
 
 function RowActions({ children }: { children: React.ReactNode }) {
   return <div className="flex items-center justify-end gap-0.5">{children}</div>;
@@ -71,9 +71,16 @@ function useRpc() {
   const { t } = useT();
   const { reload } = useSession();
   const [busy, setBusy] = useState(false);
-  async function run(name: string, args: Record<string, unknown>, ok: string) {
+  async function run(name: string, args: Record<string, unknown> | (() => Record<string, unknown>), ok: string) {
     setBusy(true);
-    const { error } = await supabaseBrowser().rpc(name, args);
+    let error: Parameters<typeof errText>[1];
+    try {
+      ({ error } = await supabaseBrowser().rpc(name, typeof args === "function" ? args() : args));
+    } catch (e) {
+      setBusy(false);
+      toast.error(thrownText(t, e));
+      return false;
+    }
     setBusy(false);
     if (error) {
       toast.error(errText(t, error));
@@ -88,7 +95,12 @@ function useRpc() {
 
 /** calls /api/admin/users (auth admin API, server side) */
 async function usersApi(method: "POST" | "PATCH" | "DELETE", body: Record<string, unknown>) {
-  const res = await fetch("/api/admin/users", { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  let res: Response;
+  try {
+    res = await fetch("/api/admin/users", { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  } catch {
+    return { message: "NETWORK" };
+  }
   if (res.ok) return null;
   const j = await res.json().catch(() => ({}));
   return { message: (j.code as string) ?? "UNKNOWN" };
@@ -258,6 +270,7 @@ function LocationDialog({ loc, parent, onClose }: { loc?: Location; parent: Loca
   const underRegion = kind === "DCC" || kind === "GOV";
   const parents = underRegion ? [root] : locations.filter((l) => l.level === "DCC" && (l.active || l.id === parentId));
   const parentOk = !!kind && parents.some((p) => p.id === parentId);
+  const nameErr = name.length > 0 && name.trim().length < 3 ? t("val.nameMin", { n: 3 }) : null;
   const pickParent = (k: Kind | null) => {
     if (k === "DCC" || k === "GOV") setParentId(root.id);
     else if (!locations.some((l) => l.level === "DCC" && l.id === parentId)) setParentId("");
@@ -273,7 +286,8 @@ function LocationDialog({ loc, parent, onClose }: { loc?: Location; parent: Loca
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="grid gap-2 sm:col-span-2">
             <Label htmlFor="loc-name">{t("admin.name")}</Label>
-            <Input id="loc-name" value={name} onChange={(e) => setName(e.target.value)} />
+            <Input id="loc-name" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} aria-invalid={!!nameErr || undefined} />
+            <FieldError>{nameErr}</FieldError>
           </div>
           {!isRegion && (
             <>
@@ -313,6 +327,7 @@ function LocationDialog({ loc, parent, onClose }: { loc?: Location; parent: Loca
                   <SelectTrigger className="w-full min-w-0"><SelectValue placeholder={kind && !underRegion ? t("admin.pickPlace") : "—"} /></SelectTrigger>
                   <SelectContent>{parents.map((d) => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}</SelectContent>
                 </Select>
+                {!!kind && !underRegion && !parentOk && <FieldError>{t("err.PARENT_REQUIRED")}</FieldError>}
               </div>
               <div className="grid gap-2 sm:col-span-2">
                 <Label>{t("col.status")}</Label>
@@ -333,10 +348,9 @@ function LocationDialog({ loc, parent, onClose }: { loc?: Location; parent: Loca
           <Button
             disabled={busy || name.trim().length < 3 || (!isRegion && !parentOk)}
             onClick={async () => {
-              const p_parent_id = isRegion ? null : locDb(parentId);
               const ok = await run(
                 "rpc_location_save",
-                { p_id: loc ? locDb(loc.id) : null, p_name: name, p_parent_id, p_kind: isRegion ? "DCC" : kind, p_is_active: active },
+                () => ({ p_id: loc ? locDb(loc.id) : null, p_name: name.trim(), p_parent_id: isRegion ? null : locDb(parentId), p_kind: isRegion ? "DCC" : kind, p_is_active: active }),
                 t("admin.savedName", { name }),
               );
               if (ok) onClose();
@@ -429,7 +443,9 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
   const supplyItems = items.filter((i) => i.type === "ACCESSORY");
   const diluents = item ? items.filter((i) => i.type === "DILUENT" && i.parentId === item.id) : [];
   const setSupply = (i: number, patch: Partial<(typeof supplies)[number]>) => setSupplies((s) => s.map((x, j) => (j === i ? { ...x, ...patch } : x)));
-  const supplyBad = supplies.some((s) => !s.itemId || !(Number(s.qty) > 0));
+  const supplyBad = supplies.some((s) => !s.itemId || !(Number(s.qty) > 0) || Number(s.qty) > 999999);
+  const nameErr = name.length > 0 && name.trim().length < 2 ? t("val.nameMin", { n: 2 }) : null;
+  const packErr = packSize !== "" && (Number(packSize) < 1 || Number(packSize) > 10000) ? t("val.packSize") : null;
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
@@ -441,7 +457,8 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="grid gap-2">
             <Label htmlFor="it-name">{t("admin.name")}</Label>
-            <Input id="it-name" value={name} onChange={(e) => setName(e.target.value)} />
+            <Input id="it-name" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} aria-invalid={!!nameErr || undefined} />
+            <FieldError>{nameErr}</FieldError>
           </div>
           <div className="grid gap-2">
             <Label>{t("col.type")}</Label>
@@ -457,8 +474,9 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
               <Label>{t("admin.parent")}</Label>
               <Select value={parent} onValueChange={setParent}>
                 <SelectTrigger className="w-full"><SelectValue placeholder={t("admin.pickAntigen")} /></SelectTrigger>
-                <SelectContent>{items.filter((i) => i.type === "ANTIGEN").map((i) => <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>)}</SelectContent>
+                <SelectContent>{items.filter((i) => i.type === "ANTIGEN" && i.id !== item?.id).map((i) => <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>)}</SelectContent>
               </Select>
+              {!parent && <FieldError>{t("err.DILUENT_NEEDS_ANTIGEN")}</FieldError>}
             </div>
           )}
           <div className="grid gap-2">
@@ -490,10 +508,11 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
               inputMode="numeric"
               pattern="[0-9]*"
               value={packSize}
-              onChange={(e) => setPackSize(e.target.value.replace(/\D/g, ""))}
+              onChange={(e) => setPackSize(e.target.value.replace(/\D/g, "").slice(0, 5))}
+              aria-invalid={!!packErr || undefined}
               className="tabular sm:w-1/2"
             />
-            <p className="text-xs text-muted-foreground">{t("admin.packLocked")}</p>
+            {packErr ? <FieldError>{packErr}</FieldError> : <p className="text-xs text-muted-foreground">{t("admin.packLocked")}</p>}
           </div>
         </div>
 
@@ -547,6 +566,7 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
               >
                 <Plus /> {t("admin.addSupply")}
               </Button>
+              {supplyBad && <FieldError>{t("val.supplyQty")}</FieldError>}
             </div>
           </>
         )}
@@ -571,13 +591,13 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("action.cancel")}</Button>
           <Button
-            disabled={busy || name.trim().length < 2 || !type || !baseUnit || !packUnit || Number(packSize) < 1 || (type === "DILUENT" && !parent) || (type === "ANTIGEN" && supplyBad)}
+            disabled={busy || name.trim().length < 2 || !type || !baseUnit || !packUnit || Number(packSize) < 1 || !!packErr || (type === "DILUENT" && !parent) || (type === "ANTIGEN" && supplyBad)}
             onClick={async () => {
               const ok = await run(
                 "rpc_item_save",
-                {
+                () => ({
                   p_id: item ? itemDb(item.id) : null,
-                  p_name: name,
+                  p_name: name.trim(),
                   p_type: type,
                   p_parent_id: type === "DILUENT" && parent ? itemDb(parent) : null,
                   p_base_unit: baseUnit,
@@ -585,7 +605,7 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
                   p_pack_size: Number(packSize),
                   p_is_active: true,
                   p_rules: type === "ANTIGEN" ? supplies.map((s) => ({ accessory_id: itemDb(s.itemId), qty: Number(s.qty), per: s.per })) : null,
-                },
+                }),
                 t("admin.savedName", { name }),
               );
               if (ok) onClose();
@@ -618,14 +638,16 @@ function LotRow({ id, lot, expiry }: { id: string; lot: string; expiry: string }
       </li>
     );
   }
+  const lotErr = !l.trim() ? t("err.LOT_REQUIRED") : !e ? t("err.EXPIRY_REQUIRED") : null;
   return (
     <li className="flex flex-wrap items-center gap-2 px-3 py-2">
-      <Input value={l} onChange={(ev) => setL(ev.target.value.toUpperCase())} className="h-8 w-36 font-mono text-xs" aria-label={t("col.lot")} />
-      <Input type="date" value={e} onChange={(ev) => setE(ev.target.value)} className="h-8 w-40" aria-label={t("col.expiry")} />
-      <Button size="sm" disabled={busy} onClick={async () => (await run("rpc_batch_update", { p_id: Number(id), p_lot: l, p_expiry: e }, t("admin.savedName", { name: l }))) && setEditing(false)}>
+      <Input value={l} maxLength={40} onChange={(ev) => setL(ev.target.value.toUpperCase())} className="h-8 w-36 font-mono text-xs" aria-label={t("col.lot")} aria-invalid={!l.trim() || undefined} />
+      <Input type="date" value={e} onChange={(ev) => setE(ev.target.value)} className="h-8 w-40" aria-label={t("col.expiry")} aria-invalid={!e || undefined} />
+      <Button size="sm" disabled={busy || !!lotErr} onClick={async () => (await run("rpc_batch_update", { p_id: Number(id), p_lot: l.trim(), p_expiry: e }, t("admin.savedName", { name: l }))) && setEditing(false)}>
         {t("action.save")}
       </Button>
       <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>{t("action.cancel")}</Button>
+      <FieldError className="basis-full">{lotErr}</FieldError>
     </li>
   );
 }
@@ -633,6 +655,8 @@ function LotRow({ id, lot, expiry }: { id: string; lot: string; expiry: string }
 /* ================= Users ================= */
 const initials = (n: string) => n.split(" ").map((p) => p[0]).join("").slice(0, 2);
 const LEVEL_FOR = { ADMIN: "REGION", REGION: "REGION", DCC: "DCC", FACILITY: "FACILITY" } as const;
+/** same rule as rpc_profile_update and /api/admin/users */
+const PHONE_RE = /^\+?[0-9 ()-]{6,20}$/;
 
 /* ---------- password strength ---------- */
 const PW_RULES = [
@@ -813,21 +837,29 @@ function UserDialog({ user, onClose }: { user?: User; onClose: () => void }) {
   const places = role ? locations.filter((l) => l.level === LEVEL_FOR[role] && l.active) : [];
   const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
   const emailTaken = users.some((x) => x.id !== user?.id && x.email === email);
-  const valid = name.trim().length >= 3 && emailOk && !emailTaken && !!placeId && places.some((p) => p.id === placeId) && (user || pwOk(password));
+  const phoneOk = !phone.trim() || PHONE_RE.test(phone.trim());
+  const nameErr = name.length > 0 && name.trim().length < 3 ? t("val.nameMin", { n: 3 }) : null;
+  const placeOk = !!placeId && places.some((p) => p.id === placeId);
+  const valid = name.trim().length >= 3 && emailOk && !emailTaken && phoneOk && !!role && placeOk && (user || pwOk(password));
 
   async function save() {
     setBusy(true);
     let err: { message?: string } | null = null;
-    if (!user) {
-      err = await usersApi("POST", {
-        email, password, full_name: name, phone, role, location_id: locDb(placeId), is_active: active,
-      });
-    } else {
-      const { error } = await supabaseBrowser().rpc("rpc_profile_update", {
-        p_id: user.id, p_full_name: name, p_phone: phone, p_role: role, p_location_id: locDb(placeId), p_is_active: active,
-      });
-      err = error;
-      if (!err && email !== user.email) err = await usersApi("PATCH", { id: user.id, email });
+    try {
+      if (!user) {
+        err = await usersApi("POST", {
+          email, password, full_name: name.trim(), phone: phone.trim(), role, location_id: locDb(placeId), is_active: active,
+        });
+      } else {
+        const { error } = await supabaseBrowser().rpc("rpc_profile_update", {
+          p_id: user.id, p_full_name: name, p_phone: phone, p_role: role, p_location_id: locDb(placeId), p_is_active: active,
+        });
+        err = error;
+        if (!err && email !== user.email) err = await usersApi("PATCH", { id: user.id, email });
+      }
+    } catch (e) {
+      setBusy(false);
+      return toast.error(thrownText(t, e));
     }
     setBusy(false);
     if (err) return toast.error(errText(t, err));
@@ -849,11 +881,13 @@ function UserDialog({ user, onClose }: { user?: User; onClose: () => void }) {
             <div className="grid items-start gap-4 sm:grid-cols-2">
               <div className="grid content-start gap-2">
                 <Label htmlFor="u-name">{t("col.name")}</Label>
-                <Input id="u-name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" />
+                <Input id="u-name" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} autoComplete="off" aria-invalid={!!nameErr || undefined} />
+                <FieldError>{nameErr}</FieldError>
               </div>
               <div className="grid content-start gap-2">
                 <Label htmlFor="u-phone">{t("admin.phoneOptional")}</Label>
-                <Input id="u-phone" type="tel" inputMode="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+252 61 …" />
+                <Input id="u-phone" type="tel" inputMode="tel" value={phone} maxLength={20} onChange={(e) => setPhone(e.target.value)} placeholder="+252 61 …" aria-invalid={!phoneOk || undefined} />
+                <FieldError>{phoneOk ? null : t("val.phone")}</FieldError>
               </div>
               <div className="grid content-start gap-2 sm:col-span-2">
                 <Label htmlFor="u-email">{t("auth.email")}</Label>
@@ -890,7 +924,7 @@ function UserDialog({ user, onClose }: { user?: User; onClose: () => void }) {
                   <SelectTrigger className="w-full" aria-label={t("col.place")}><SelectValue placeholder={t("admin.pickPlace")} /></SelectTrigger>
                   <SelectContent>{places.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}</SelectContent>
                 </Select>
-                <p className="text-xs text-muted-foreground">{t("admin.placeHint")}</p>
+                {role && !placeOk ? <FieldError>{t("val.pickPlace")}</FieldError> : <p className="text-xs text-muted-foreground">{t("admin.placeHint")}</p>}
               </div>
             </div>
             <div className="flex flex-col gap-3 rounded-lg border bg-muted/30 p-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1042,7 +1076,8 @@ export function PeriodsScreen() {
           </DialogHeader>
           <div className="grid gap-2">
             <Label htmlFor="reopen-reason">{t("close.reason")}</Label>
-            <Textarea id="reopen-reason" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} />
+            <Textarea id="reopen-reason" rows={3} maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)} aria-invalid={(reason.length > 0 && reason.trim().length < 5) || undefined} />
+            <FieldError>{reason.length > 0 && reason.trim().length < 5 ? t("val.reasonMin", { n: 5 }) : null}</FieldError>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setReopen(null)}>{t("action.cancel")}</Button>

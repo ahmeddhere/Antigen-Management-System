@@ -4,7 +4,7 @@ import { supabaseBrowser } from "./supabase/client";
 import { loadLive } from "./live";
 import { descendantsOf, locations, type Location, type Role, type User } from "./model";
 
-export type SignInError = "INVALID_CREDENTIALS" | "INACTIVE" | "NO_PROFILE" | "NETWORK";
+export type SignInError = "INVALID_CREDENTIALS" | "INACTIVE" | "NO_PROFILE" | "NETWORK" | "TOO_MANY";
 
 type Profile = {
   id: string;
@@ -114,7 +114,7 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
     async (email: string, password: string): Promise<SignInError | null> => {
       const sb = supabaseBrowser();
       const { data, error } = await sb.auth.signInWithPassword({ email: email.trim().toLowerCase(), password });
-      if (error) return error.status === 400 ? "INVALID_CREDENTIALS" : "NETWORK";
+      if (error) return error.status === 400 ? "INVALID_CREDENTIALS" : error.status === 429 ? "TOO_MANY" : "NETWORK";
       // only check the profile here; the page load that follows sign-in loads the data once
       const { data: p } = await sb.from("profiles").select("is_active").eq("id", data.user.id).maybeSingle<{ is_active: boolean }>();
       if (!p) {
