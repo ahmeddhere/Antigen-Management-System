@@ -1,0 +1,1172 @@
+"use client";
+import { useSearchParams } from "next/navigation";
+import { useState, type CSSProperties, type ReactNode } from "react";
+import { ArrowRightLeft, Check, Inbox, Loader2, PackageCheck, Plus, Scale, Search, Send, Trash2, X } from "lucide-react";
+import { toast } from "sonner";
+import { supabaseBrowser } from "@/lib/supabase/client";
+import { itemDb, locDb } from "@/lib/live";
+import { errText } from "@/lib/errors";
+import { useSession } from "@/lib/session";
+import { useT } from "@/lib/i18n";
+import {
+  discrepanciesInScope, fefoLot, incomingFor, lotsOf, myRequests, requestsToApprove, sendTargets, transfersInScope,
+} from "@/lib/data";
+import {
+  regionId, antigens, batchById, childrenOf, daysUntil, followTotals, isTiedDiluent, itemById, items, locById, placeKind, TODAY,
+  type Discrepancy, type StockRequest, type Transfer,
+} from "@/lib/model";
+import { date, dateTime, num } from "@/lib/format";
+import { cn } from "@/lib/utils";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { EmptyState, PageHeader, StatusBadge, VialDoseInput, type Tone } from "./common";
+import { VVM } from "./vvm";
+
+type Tab = "incoming" | "requests" | "send" | "distribution" | "receive" | "discrepancies" | "history";
+
+export default function TransfersScreen() {
+  const { location, can, scope } = useSession();
+  const { t } = useT();
+  const params = useSearchParams();
+  const [confirmed, setConfirmed] = useState<string[]>([]);
+  const [tab, setTab] = useState<Tab>((params.get("tab") as Tab) || "incoming");
+  if (!location) return null;
+
+  const isRegion = location.id === regionId();
+  const incoming = incomingFor(location.id).filter((x) => !confirmed.includes(x.id));
+  const approvals = requestsToApprove(location.id);
+  const discs = discrepanciesInScope(scope).filter((d) => d.resolution === "PENDING");
+
+  const tabs: { id: Tab; label: string; count?: number; show: boolean }[] = [
+    { id: "incoming", label: t("tr.incoming"), count: incoming.length, show: !isRegion },
+    { id: "requests", label: t("tr.requests"), count: approvals.length, show: true },
+    { id: "send", label: t("tr.send"), show: can("transfer.create") },
+    { id: "distribution", label: t("tr.distribution"), show: can("distribution.create") },
+    { id: "receive", label: t("tr.receive"), show: can("receive.create") },
+    { id: "discrepancies", label: t("tr.discrepancies"), count: discs.length, show: true },
+    { id: "history", label: t("tr.history"), show: true },
+  ];
+  const visible = tabs.filter((x) => x.show);
+  const current = visible.some((x) => x.id === tab) ? tab : visible[0].id;
+
+  return (
+    <div>
+      <PageHeader title={t("tr.title")} description={t("tr.sub")} />
+      <Tabs value={current} onValueChange={(v) => setTab(v as Tab)}>
+        <div className="mb-5">
+          <TabsList className="w-full flex-wrap justify-start group-data-[orientation=horizontal]/tabs:h-auto lg:w-fit lg:flex-nowrap lg:group-data-[orientation=horizontal]/tabs:h-9">
+            {visible.map((x) => (
+              <TabsTrigger key={x.id} value={x.id} className="gap-1.5">
+                {x.label}
+                {!!x.count && <Badge variant="secondary" className="h-5 min-w-5 rounded-full px-1.5 tabular">{x.count}</Badge>}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+        <TabsContent value="incoming"><Incoming list={incoming} onConfirm={(id) => setConfirmed((c) => [...c, id])} /></TabsContent>
+        <TabsContent value="requests"><Requests /></TabsContent>
+        <TabsContent value="send"><SendForm /></TabsContent>
+        <TabsContent value="distribution"><Distribution /></TabsContent>
+        <TabsContent value="receive"><Receive /></TabsContent>
+        <TabsContent value="discrepancies"><Discrepancies /></TabsContent>
+        <TabsContent value="history"><History /></TabsContent>
+      </Tabs>
+    </div>
+  );
+}
+
+/* ---------------- Incoming + confirm ---------------- */
+function Incoming({ list, onConfirm }: { list: Transfer[]; onConfirm: (id: string) => void }) {
+  const { t } = useT();
+  const [open, setOpen] = useState<Transfer | null>(null);
+  if (list.length === 0)
+    return <Card><EmptyState icon={PackageCheck} title={t("in.emptyTitle")} description={t("in.emptySub")} /></Card>;
+  return (
+    <div className="grid gap-4">
+      {list.map((tr) => (
+        <Card key={tr.id} className="gap-0 pb-0">
+          <CardHeader className="border-b pb-4">
+            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
+              <span className="font-mono text-sm">{tr.ref}</span>
+              <StatusBadge tone="warning">{t("status.DISPATCHED")}</StatusBadge>
+              {tr.kind === "REDISTRIBUTION" && <StatusBadge dot={false}>{t("tr.redistribution")}</StatusBadge>}
+            </CardTitle>
+            <CardDescription>{t("in.from", { place: locById(tr.fromId).name, by: tr.by, at: dateTime(tr.dispatchedAt) })}</CardDescription>
+            <CardAction>
+              <Button size="sm" onClick={() => setOpen(tr)}><PackageCheck /> {t("in.confirm")}</Button>
+            </CardAction>
+          </CardHeader>
+          <LinesTable tr={tr} />
+        </Card>
+      ))}
+      {open && <ConfirmDialog tr={open} onClose={() => setOpen(null)} onDone={() => { onConfirm(open.id); setOpen(null); }} />}
+    </div>
+  );
+}
+
+function LinesTable({ tr }: { tr: Transfer }) {
+  const { t } = useT();
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow className="hover:bg-transparent">
+          <TableHead className="pl-6">{t("col.item")}</TableHead>
+          <TableHead>{t("col.lot")}</TableHead>
+          <TableHead>{t("col.expiry")}</TableHead>
+          <TableHead className="text-right">{t("col.vials")}</TableHead>
+          <TableHead className="pr-6 text-right">{t("col.doses")}</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {tr.lines.map((l, i) => {
+          const it = itemById(l.itemId);
+          const b = batchById(l.batchId);
+          return (
+            <TableRow key={i}>
+              <TableCell className="pl-6 font-medium">{it.name}</TableCell>
+              <TableCell className="font-mono text-xs text-muted-foreground">{b.lot}</TableCell>
+              <TableCell><VVM expiry={b.expiry} /></TableCell>
+              <TableCell className="text-right">{num(l.vials)}</TableCell>
+              <TableCell className="pr-6 text-right text-muted-foreground">{num(l.vials * it.packSize)}</TableCell>
+            </TableRow>
+          );
+        })}
+      </TableBody>
+    </Table>
+  );
+}
+
+function ConfirmDialog({ tr, onClose, onDone }: { tr: Transfer; onClose: () => void; onDone: () => void }) {
+  const { t } = useT();
+  const { reload } = useSession();
+  const [busy, setBusy] = useState(false);
+  const [got, setGot] = useState<number[]>(tr.lines.map((l) => l.vials));
+  const [reason, setReason] = useState<Record<number, string>>({});
+  const short = tr.lines.reduce((s, l, i) => s + Math.max(l.vials - got[i], 0), 0);
+  const invalid = got.some((g, i) => g > tr.lines[i].vials) || tr.lines.some((l, i) => got[i] < l.vials && !reason[i]);
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>{t("in.confirmTitle", { ref: tr.ref })}</DialogTitle>
+          <DialogDescription>{t("in.confirmSub")}</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-2">
+          {tr.lines.map((l, i) => {
+            const it = itemById(l.itemId);
+            const diff = l.vials - got[i];
+            return (
+              <div key={i} className={cn("rounded-lg border p-3 transition-colors", diff > 0 && "border-warning/40 bg-warning-soft/40")}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <p className="font-medium">{it.name}</p>
+                    <p className="text-xs text-muted-foreground"><span className="font-mono">{batchById(l.batchId).lot}</span> · {t("in.sent", { n: num(l.vials) })}</p>
+                  </div>
+                  <VialDoseInput itemId={l.itemId} value={got[i]} max={l.vials} label={t("in.received")} onChange={(v) => setGot((g) => g.map((x, j) => (j === i ? v : x)))} />
+                </div>
+                {diff > 0 && (
+                  <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-warning/30 pt-3">
+                    <StatusBadge tone="warning">{t("in.missing", { n: diff })}</StatusBadge>
+                    <Select value={reason[i] ?? ""} onValueChange={(v) => setReason((r) => ({ ...r, [i]: v }))}>
+                      <SelectTrigger className="w-48" aria-label={t("in.reason")}><SelectValue placeholder={t("in.reason")} /></SelectTrigger>
+                      <SelectContent>
+                        {(["MISSING", "DAMAGED", "WRONG_ITEM", "OTHER"] as const).map((x) => <SelectItem key={x} value={x}>{t(`disc.${x}`)}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        {short > 0 && <p className="text-sm text-muted-foreground">{t("in.gapNote")}</p>}
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>{t("action.cancel")}</Button>
+          <Button
+            disabled={invalid || busy}
+            onClick={async () => {
+              setBusy(true);
+              const { error } = await supabaseBrowser().rpc("rpc_confirm", {
+                p_txn: Number(tr.id),
+                p_lines: tr.lines.map((l, i) => ({
+                  line_id: l.lineId,
+                  received_quantity: got[i] * itemById(l.itemId).packSize,
+                  reason: got[i] < l.vials ? reason[i] : null,
+                })),
+              });
+              setBusy(false);
+              if (error) return toast.error(errText(t, error));
+              if (short) toast.warning(t("in.doneShort", { n: short }));
+              else toast.success(t("in.done"));
+              onDone();
+              await reload();
+            }}
+          >
+            {busy && <Loader2 className="animate-spin" />}
+            {short ? t("in.confirmWithGap") : t("in.confirmAll")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* ---------------- Requests ---------------- */
+const reqTone: Record<StockRequest["status"], Tone> = { PENDING: "warning", APPROVED: "success", PARTIALLY_APPROVED: "info", REJECTED: "danger", DISPATCHED: "neutral" };
+
+function Requests() {
+  const { location, can } = useSession();
+  const { t } = useT();
+  const [decided, setDecided] = useState<Record<string, StockRequest["status"]>>({});
+  const [review, setReview] = useState<StockRequest | null>(null);
+  const [creating, setCreating] = useState(false);
+  if (!location) return null;
+  const toApprove = requestsToApprove(location.id).filter((r) => !decided[r.id]);
+  const mine = myRequests(location.id);
+  const canAsk = can("request.create") && !!location.parentId;
+
+  return (
+    <div className="grid gap-4">
+      {can("request.approve") && (
+        <Card className="gap-0 pb-0">
+          <CardHeader className="border-b pb-4">
+            <CardTitle>{t("rq.toApprove")}</CardTitle>
+            <CardDescription>{t("rq.toApproveSub")}</CardDescription>
+          </CardHeader>
+          {toApprove.length === 0 ? (
+            <EmptyState icon={Inbox} title={t("rq.noneToApprove")} className="py-8" />
+          ) : (
+            <ul className="divide-y">
+              {toApprove.map((r) => (
+                <li key={r.id} className="flex flex-wrap items-center gap-3 px-6 py-4">
+                  <div className="min-w-0 flex-1">
+                    <p className="font-medium">{locById(r.fromId).name}</p>
+                    <p className="text-xs text-muted-foreground"><span className="font-mono">{r.ref}</span> · {r.by} · {dateTime(r.requestedAt)}</p>
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {r.lines.map((l) => (
+                        <Badge key={l.itemId} variant="outline" className="font-normal">{itemById(l.itemId).name} <span className="text-muted-foreground tabular">×{l.vials}</span></Badge>
+                      ))}
+                    </div>
+                  </div>
+                  <Button size="sm" onClick={() => setReview(r)}>{t("rq.review")}</Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
+      )}
+
+      <Card className="gap-0 pb-0">
+        <CardHeader className="border-b pb-4">
+          <CardTitle>{t("rq.mine")}</CardTitle>
+          {canAsk && (
+            <CardAction>
+              <Button size="sm" variant="outline" onClick={() => setCreating(true)}><Plus /> {t("rq.new")}</Button>
+            </CardAction>
+          )}
+        </CardHeader>
+        {mine.length === 0 ? (
+          <EmptyState icon={Inbox} title={t("rq.mineEmpty")} description={canAsk ? t("rq.mineEmptySub", { place: locById(location.parentId!).name }) : undefined} />
+        ) : (
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead className="pl-6">{t("col.ref")}</TableHead>
+                <TableHead>{t("col.items")}</TableHead>
+                <TableHead>{t("col.requested")}</TableHead>
+                <TableHead className="pr-6">{t("col.status")}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {mine.map((r) => (
+                <TableRow key={r.id}>
+                  <TableCell className="pl-6 font-mono text-xs">{r.ref}</TableCell>
+                  <TableCell className="text-sm">
+                    {r.lines.map((l) => `${itemById(l.itemId).name} ${l.approvedVials !== undefined && l.approvedVials !== l.vials ? `${l.approvedVials}/${l.vials}` : l.vials}`).join(", ")}
+                  </TableCell>
+                  <TableCell className="whitespace-nowrap text-muted-foreground">{dateTime(r.requestedAt)}</TableCell>
+                  <TableCell className="pr-6"><StatusBadge tone={reqTone[r.status]}>{t(`rq.status.${r.status}`)}</StatusBadge></TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+      </Card>
+
+      {review && (
+        <ReviewDialog
+          req={review}
+          onClose={() => setReview(null)}
+          onDecide={(status) => {
+            setDecided((d) => ({ ...d, [review.id]: status }));
+            if (status === "REJECTED") toast(t(`rq.decided.${status}`, { ref: review.ref }));
+            else toast.success(t(`rq.decided.${status}`, { ref: review.ref }));
+            setReview(null);
+          }}
+        />
+      )}
+      <NewRequestDialog open={creating} onClose={() => setCreating(false)} />
+    </div>
+  );
+}
+
+function ReviewDialog({ req, onClose, onDecide }: { req: StockRequest; onClose: () => void; onDecide: (s: StockRequest["status"]) => void }) {
+  const { t } = useT();
+  const { location, reload } = useSession();
+  const [busy, setBusy] = useState(false);
+  const [approved, setApproved] = useState(req.lines.map((l) => l.vials));
+  const lines = req.lines.map((l, i) => ({ item_id: itemDb(l.itemId), vials: approved[i] }));
+  // the vaccines' diluent and supplies go with them: suggested from the approved vials, changeable
+  const [fixed, setFixed] = useState<Record<string, number>>({});
+  const suggested = followTotals(req.lines.map((l, i) => ({ antigenId: l.itemId, vials: approved[i] })));
+  const shownFollow = [...followTotals(req.lines.map((l) => ({ antigenId: l.itemId, vials: 1 }))).entries()].filter(
+    ([id]) => !req.lines.some((l) => l.itemId === id),
+  );
+  const followVials = (id: string) => fixed[id] ?? suggested.get(id)?.packs ?? 0;
+  const extra = shownFollow.map(([id]) => ({ item_id: itemDb(id), vials: followVials(id) })).filter((x) => x.vials > 0);
+  const haveVials = (itemId: string) => Math.floor(lotsOf(location!.id).filter((x) => x.itemId === itemId && daysUntil(x.expiry) >= 0).reduce((s, x) => s + x.doses, 0) / itemById(itemId).packSize);
+  const followOver = shownFollow.some(([id]) => followVials(id) > haveVials(id));
+  // reject only marks the request; approve also sends the stock and adds it to the requester's store
+  const decide = async (reject: boolean) => {
+    setBusy(true);
+    const sb = supabaseBrowser();
+    const { data, error } = reject
+      ? await sb.rpc("rpc_request_decide", { p_request: Number(req.id), p_lines: lines, p_reject: true })
+      : await sb.rpc("rpc_request_approve_send", { p_request: Number(req.id), p_lines: lines, p_extra: extra });
+    setBusy(false);
+    if (error) return toast.error(errText(t, error));
+    if (!reject) toast.success(t("rq.sentDone", { ref: String(data), place: locById(req.fromId).name }));
+    onDecide(reject ? "REJECTED" : "DISPATCHED");
+    await reload();
+  };
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{t("rq.reviewTitle", { place: locById(req.fromId).name })}</DialogTitle>
+          <DialogDescription>{req.ref} · {req.by}</DialogDescription>
+        </DialogHeader>
+        {req.note && <blockquote className="rounded-lg border-l-2 border-primary bg-muted/50 px-3 py-2 text-sm">{req.note}</blockquote>}
+        <div className="divide-y">
+          {req.lines.map((l, i) => {
+            const avail = Math.floor(lotsOf(location!.id).filter((x) => x.itemId === l.itemId).reduce((s, x) => s + x.doses, 0) / itemById(l.itemId).packSize);
+            return (
+              <div key={i} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                <div>
+                  <p className="font-medium">{itemById(l.itemId).name}</p>
+                  <p className="text-xs text-muted-foreground">{t("rq.askedFor", { n: l.vials })} · {t("rq.youHave", { n: num(avail) })}</p>
+                </div>
+                <VialDoseInput itemId={l.itemId} value={approved[i]} max={avail} onChange={(v) => setApproved((a) => a.map((x, j) => (j === i ? v : x)))} />
+              </div>
+            );
+          })}
+          {shownFollow.map(([id, f]) => {
+            const have = haveVials(id);
+            const v = followVials(id);
+            return (
+              <div key={id} className="flex flex-wrap items-center justify-between gap-3 bg-muted/30 py-3 pl-3">
+                <div className="min-w-0">
+                  <p className="font-medium">{itemById(id).name}</p>
+                  <p className={cn("text-xs", v > have ? "text-destructive" : "text-muted-foreground")}>
+                    {t("follow.with", { items: f.from.map((x) => itemById(x).name).join(", ") })} · {t("rq.youHave", { n: num(have) })}
+                    {fixed[id] !== undefined && (
+                      <button
+                        type="button"
+                        className="ml-1.5 text-primary hover:underline"
+                        onClick={() => setFixed((x) => {
+                          const n = { ...x };
+                          delete n[id];
+                          return n;
+                        })}
+                      >
+                        {t("follow.changed")} · ↺
+                      </button>
+                    )}
+                  </p>
+                </div>
+                <VialDoseInput itemId={id} value={v} max={have} onChange={(n) => setFixed((x) => ({ ...x, [id]: n }))} />
+              </div>
+            );
+          })}
+        </div>
+        <DialogFooter className="sm:justify-between">
+          <Button variant="ghost" className="text-destructive hover:text-destructive" disabled={busy} onClick={() => decide(true)}><X /> {t("rq.reject")}</Button>
+          <Button disabled={busy || approved.every((a) => a === 0) || followOver} onClick={() => decide(false)}>
+            {busy ? <Loader2 className="animate-spin" /> : <Check />} {t("rq.approveSend")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function NewRequestDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t } = useT();
+  const { location, reload } = useSession();
+  const [busy, setBusy] = useState(false);
+  // nothing is chosen up front: the user picks each item
+  const [lines, setLines] = useState<{ itemId: string; vials: number }[]>([{ itemId: "", vials: 0 }]);
+  const [note, setNote] = useState("");
+  if (!location?.parentId) return null;
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{t("rq.new")}</DialogTitle>
+          <DialogDescription>{t("rq.newSub", { place: locById(location.parentId).name })}</DialogDescription>
+        </DialogHeader>
+        <div className="grid gap-3">
+          <div className="overflow-hidden rounded-md border">
+            <div className="grid grid-cols-[minmax(0,1fr)_96px_72px_36px] gap-3 border-b bg-muted/40 px-3 py-2 text-xs font-medium text-muted-foreground">
+              <span>{t("col.item")}</span>
+              <span className="text-right">{t("col.vials")}</span>
+              <span className="text-right">{t("col.doses")}</span>
+              <span />
+            </div>
+            <ul className="divide-y">
+              {lines.map((l, i) => (
+                <li key={i} className="grid grid-cols-[minmax(0,1fr)_96px_72px_36px] items-center gap-3 px-3 py-2">
+                  <Select value={l.itemId} onValueChange={(v) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, itemId: v } : x)))}>
+                    <SelectTrigger className="w-full min-w-0" aria-label={t("col.item")}><SelectValue placeholder={t("pick.item")} /></SelectTrigger>
+                    <SelectContent>{items.map((it) => <SelectItem key={it.id} value={it.id}>{it.name}</SelectItem>)}</SelectContent>
+                  </Select>
+                  <NumInput value={l.vials} label={`${itemById(l.itemId).name} ${t("col.vials")}`} onChange={(v) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, vials: v } : x)))} />
+                  <span className="text-right text-sm tabular text-muted-foreground">{num(l.vials * itemById(l.itemId).packSize)}</span>
+                  <RemoveLine disabled={lines.length < 2} onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} />
+                </li>
+              ))}
+            </ul>
+          </div>
+          <Button variant="outline" className="justify-self-start" onClick={() => setLines((ls) => [...ls, { itemId: "", vials: 0 }])}><Plus /> {t("action.addLine")}</Button>
+          <div className="grid gap-2">
+            <Label htmlFor="rq-note">{t("rq.note")}</Label>
+            <Textarea id="rq-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t("rq.notePh")} rows={2} />
+          </div>
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>{t("action.cancel")}</Button>
+          <Button
+            disabled={busy || !lines.some((l) => l.itemId && l.vials > 0) || lines.some((l) => l.vials > 0 && !l.itemId)}
+            onClick={async () => {
+              // one line per item: the request keeps a single amount per item
+              const byItem = new Map<string, number>();
+              lines.forEach((l) => l.vials > 0 && byItem.set(l.itemId, (byItem.get(l.itemId) ?? 0) + l.vials));
+              setBusy(true);
+              const { error } = await supabaseBrowser().rpc("rpc_request_create", {
+                p_lines: [...byItem].map(([itemId, vials]) => ({ item_id: itemDb(itemId), vials })),
+                p_note: note || null,
+              });
+              setBusy(false);
+              if (error) return toast.error(errText(t, error));
+              toast.success(t("rq.sent"));
+              setLines([{ itemId: "", vials: 0 }]);
+              setNote("");
+              onClose();
+              await reload();
+            }}
+          >
+            {busy && <Loader2 className="animate-spin" />}
+            {t("rq.send")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/* ---------------- Shared form layout ----------------
+   Every transfer form is built from the same parts so they look and behave alike:
+   FormFields (who / where) → line header + LineRow (what) → FormFooter (totals + main action).
+   All controls are the default h-9 height. */
+const colsOf = (template: string) => ({ "--cols": template }) as CSSProperties;
+// Item | Lot | Expiry or Available | Vials | Doses | remove
+const LINE_COLS = colsOf("minmax(0,1.3fr) minmax(0,1.2fr) 150px 110px 90px 36px");
+
+function FormFields({ children }: { children: ReactNode }) {
+  return <div className="grid gap-4 border-b p-4 sm:grid-cols-2 sm:p-6 lg:grid-cols-3">{children}</div>;
+}
+
+function Field({ label, htmlFor, hint, error, className, children }: { label: string; htmlFor?: string; hint?: string; error?: string; className?: string; children: ReactNode }) {
+  return (
+    <div className={cn("grid content-start gap-2", className)}>
+      <Label htmlFor={htmlFor}>{label}</Label>
+      {children}
+      {error ? <p className="text-xs text-destructive">{error}</p> : hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
+    </div>
+  );
+}
+
+function ReadOnlyBox({ children }: { children: ReactNode }) {
+  return <div className="flex h-9 items-center gap-2 rounded-md border border-dashed px-3 text-sm text-muted-foreground">{children}</div>;
+}
+
+function LinesHead({ cols, labels }: { cols: CSSProperties; labels: { text: string; end?: boolean }[] }) {
+  return (
+    <div style={cols} className="hidden gap-3 border-b bg-muted/40 px-4 py-2.5 text-xs font-medium text-muted-foreground sm:px-6 md:grid md:[grid-template-columns:var(--cols)]">
+      {labels.map((l, i) => <span key={i} className={cn(l.end && "text-right")}>{l.text}</span>)}
+    </div>
+  );
+}
+
+function LineRow({ cols, className, children }: { cols: CSSProperties; className?: string; children: ReactNode }) {
+  return <li style={cols} className={cn("grid grid-cols-2 items-center gap-3 px-4 py-3 sm:px-6 md:[grid-template-columns:var(--cols)]", className)}>{children}</li>;
+}
+
+/** One cell of a line. On phones it shows its own label; on wider screens the header row labels it. */
+function Cell({ label, wide, end, className, children }: { label: string; wide?: boolean; end?: boolean; className?: string; children: ReactNode }) {
+  return (
+    <div className={cn("grid min-w-0 gap-1", wide && "col-span-2 md:col-span-1", end && "md:text-right", className)}>
+      <span className="text-xs text-muted-foreground md:hidden">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+function NumInput({ value, onChange, max, label }: { value: number; onChange: (v: number) => void; max?: number; label: string }) {
+  return (
+    <Input
+      type="number"
+      inputMode="numeric"
+      min={0}
+      aria-label={label}
+      aria-invalid={(max !== undefined && value > max) || undefined}
+      value={value || ""}
+      placeholder="0"
+      onChange={(e) => onChange(Math.max(0, Math.floor(Number(e.target.value) || 0)))}
+      className="h-9 w-full text-right tabular"
+    />
+  );
+}
+
+function RemoveLine({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  const { t } = useT();
+  return (
+    <Button variant="ghost" size="icon" className="col-span-2 justify-self-end text-muted-foreground hover:text-destructive md:col-span-1" disabled={disabled} onClick={onClick} aria-label={t("action.remove")}>
+      <Trash2 />
+    </Button>
+  );
+}
+
+function FooterStat({ label, value, danger }: { label: string; value: ReactNode; danger?: boolean }) {
+  return (
+    <span className="whitespace-nowrap">
+      <span className="text-muted-foreground">{label}</span>{" "}
+      <span className={cn("font-medium tabular", danger ? "text-destructive" : "text-foreground")}>{value}</span>
+    </span>
+  );
+}
+
+/** Sticks to the bottom of the screen so the main button is always in reach, however long the form. */
+function FormFooter({ left, stats, note, children }: { left?: ReactNode; stats: ReactNode; note?: string; children: ReactNode }) {
+  return (
+    <div className="sticky bottom-0 z-10 grid gap-2 rounded-b-xl border-t bg-card px-4 py-3 sm:px-6">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+        {left}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm sm:ml-auto">{stats}</div>
+        <div className="flex w-full gap-2 sm:w-auto [&>*]:flex-1 sm:[&>*]:flex-none">{children}</div>
+      </div>
+      {note && <p className="text-xs text-muted-foreground">{note}</p>}
+    </div>
+  );
+}
+
+const packsOf = (itemId: string, doses: number) => Math.floor(doses / itemById(itemId).packSize);
+
+/* ---------------- Send / redistribute ---------------- */
+/** auto: a diluent or supply that follows the vaccines; manual: the user changed its number */
+type SendLine = { itemId: string; batchId: string; vials: number; auto?: boolean; manual?: boolean };
+
+/** the item cell of a line that follows vaccines: its name, which vaccines it goes with, and a way back to the suggested number */
+function FollowLabel({ name, from, changed, onReset }: { name: string; from: string; changed: boolean; onReset: () => void }) {
+  const { t } = useT();
+  return (
+    <div className="min-w-0 rounded-md bg-muted/40 px-2.5 py-1.5">
+      <p className="truncate text-sm font-medium">{name}</p>
+      <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <span className="truncate">{t("follow.with", { items: from })}</span>
+        {changed && (
+          <button type="button" onClick={onReset} className="shrink-0 text-primary underline-offset-2 hover:underline" title={t("follow.reset")}>
+            {t("follow.changed")} · ↺
+          </button>
+        )}
+      </p>
+    </div>
+  );
+}
+
+function SendForm() {
+  const { location, can, reload } = useSession();
+  const { t } = useT();
+  const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<"normal" | "redist">("normal");
+  const targets = location ? sendTargets(location) : [];
+  const [toId, setToId] = useState("");
+  const [fromId, setFromId] = useState("");
+  const [requestId, setRequestId] = useState("");
+  const [lines, setLines] = useState<SendLine[]>([]);
+  if (!location) return null;
+
+  const sourceId = mode === "redist" ? fromId : location.id;
+  const needsRequest = mode === "normal" && location.level === "DCC";
+  const approvedReqs = childrenOf(location.id).flatMap((c) => myRequests(c.id)).filter((r) => r.fromId === toId && (r.status === "APPROVED" || r.status === "PARTIALLY_APPROVED"));
+  const lotOptions = (itemId: string) => lotsOf(sourceId).filter((l) => l.itemId === itemId);
+  const available = (l: SendLine) => packsOf(l.itemId, lotsOf(sourceId).find((x) => x.batchId === l.batchId)?.doses ?? 0);
+  const stocked = items.filter((i) => !isTiedDiluent(i) && fefoLot(sourceId, i.id));
+
+  // The vaccines' diluent and supplies (admin rules) follow as their own lines: shown, filled in from
+  // the vaccine vials, and changeable. A line the user changed keeps its number.
+  function follow(ls: SendLine[]): SendLine[] {
+    const picked = ls.filter((l) => !l.auto && l.itemId && itemById(l.itemId).type === "ANTIGEN");
+    const shown = followTotals(picked.map((l) => ({ antigenId: l.itemId, vials: Math.max(l.vials, 1) })));
+    const need = followTotals(picked.map((l) => ({ antigenId: l.itemId, vials: l.vials })));
+    const kept = ls
+      .filter((l) => !l.auto || shown.has(l.itemId))
+      .map((l) => (l.auto && !l.manual ? { ...l, vials: need.get(l.itemId)?.packs ?? 0 } : l));
+    for (const id of shown.keys()) {
+      if (kept.some((l) => l.itemId === id)) continue;
+      kept.push({ itemId: id, batchId: fefoLot(sourceId, id)?.batchId ?? "", vials: need.get(id)?.packs ?? 0, auto: true });
+    }
+    return kept;
+  }
+  const followFrom = (itemId: string) =>
+    (followTotals(lines.filter((l) => !l.auto && l.itemId).map((l) => ({ antigenId: l.itemId, vials: Math.max(l.vials, 1) }))).get(itemId)?.from ?? [])
+      .map((id) => itemById(id).name)
+      .join(", ");
+
+  function addLine() {
+    if (!stocked.length) return toast.warning(t("send.noStock", { item: t("col.item") }));
+    setLines((ls) => [...ls, { itemId: "", batchId: "", vials: 0 }]);
+  }
+  function changeItem(i: number, itemId: string) {
+    if (!fefoLot(sourceId, itemId)) return toast.warning(t("send.noStock", { item: itemById(itemId).name }));
+    // an item picked by hand replaces its follow line
+    setLines((ls) => follow(ls.map((x, j) => (j === i ? { itemId, batchId: "", vials: 0 } : x)).filter((x, j) => j === i || !(x.auto && x.itemId === itemId))));
+  }
+  function setVials(i: number, v: number) {
+    setLines((ls) => follow(ls.map((x, j) => (j === i ? { ...x, vials: v, manual: x.auto ? true : x.manual } : x))));
+  }
+  // a follow line comes back while its vaccine is listed, so removing it means sending none
+  function removeLine(i: number) {
+    setLines((ls) => follow(ls[i]?.auto ? ls.map((x, j) => (j === i ? { ...x, vials: 0, manual: true } : x)) : ls.filter((_, j) => j !== i)));
+  }
+  function resetFollow(i: number) {
+    setLines((ls) => follow(ls.map((x, j) => (j === i ? { ...x, manual: false } : x))));
+  }
+  const reset = () => setLines([]);
+  const filledLines = lines.filter((l) => l.vials > 0);
+  const totalVials = filledLines.reduce((s, l) => s + l.vials, 0);
+  const totalDoses = filledLines.reduce((s, l) => s + l.vials * itemById(l.itemId).packSize, 0);
+  const anyOver = lines.some((l) => l.vials > available(l));
+  const samePlace = mode === "redist" && !!fromId && fromId === toId;
+  const invalid =
+    !toId || (mode === "redist" && !fromId) || samePlace || !filledLines.length || anyOver ||
+    filledLines.some((l) => !l.itemId || !l.batchId) || (needsRequest && !requestId);
+
+  async function submit() {
+    setBusy(true);
+    const { error } = await supabaseBrowser().rpc("rpc_dispatch", {
+      p_to: locDb(toId),
+      p_lines: filledLines.map((l) => ({ batch_id: Number(l.batchId), vials: l.vials })),
+      p_request: mode === "normal" && requestId ? Number(requestId) : null,
+      p_from: mode === "redist" ? locDb(fromId) : null,
+    });
+    setBusy(false);
+    if (error) return toast.error(errText(t, error));
+    toast.success(t("send.done", { place: locById(toId).name }));
+    reset();
+    setRequestId("");
+    await reload();
+  }
+
+  return (
+    <Card className="gap-0 py-0">
+      <FormFields>
+        {can("transfer.redistribute") && (
+          <div className="sm:col-span-2 lg:col-span-3">
+            <ToggleGroup type="single" variant="outline" value={mode} onValueChange={(v) => { if (v) { setMode(v as typeof mode); reset(); } }} className="w-full sm:w-auto">
+              <ToggleGroupItem value="normal" className="gap-1.5 px-3"><Send className="size-4" /> {t("send.modeNormal")}</ToggleGroupItem>
+              <ToggleGroupItem value="redist" className="gap-1.5 px-3"><ArrowRightLeft className="size-4" /> {t("send.modeRedist")}</ToggleGroupItem>
+            </ToggleGroup>
+          </div>
+        )}
+        <Field label={t("send.from")} error={samePlace ? t("send.samePlace") : undefined}>
+          {mode === "redist" ? (
+            <Select value={fromId} onValueChange={(v) => { setFromId(v); reset(); }}>
+              <SelectTrigger className="w-full min-w-0" aria-label={t("send.from")}><SelectValue placeholder={t("admin.pickPlace")} /></SelectTrigger>
+              <SelectContent>{targets.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent>
+            </Select>
+          ) : (
+            <ReadOnlyBox>{location.name}</ReadOnlyBox>
+          )}
+        </Field>
+        <Field label={t("send.to")} hint={mode === "normal" ? t("send.toHint") : undefined}>
+          <Select value={toId} onValueChange={(v) => { setToId(v); setRequestId(""); }}>
+            <SelectTrigger className="w-full min-w-0" aria-label={t("send.to")}><SelectValue placeholder={t("admin.pickPlace")} /></SelectTrigger>
+            <SelectContent>{targets.map((c) => <SelectItem key={c.id} value={c.id}>{c.name}</SelectItem>)}</SelectContent>
+          </Select>
+        </Field>
+        {mode === "normal" && (
+          <Field
+            label={needsRequest ? t("send.request") : t("send.requestOptional")}
+            error={needsRequest && !requestId && filledLines.length > 0 ? t("send.requestRequired") : undefined}
+          >
+            <Select value={requestId || "none"} onValueChange={(v) => setRequestId(v === "none" ? "" : v)}>
+              <SelectTrigger className="w-full min-w-0" aria-label={t("send.request")} aria-invalid={(needsRequest && !requestId && filledLines.length > 0) || undefined}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">{needsRequest ? t("send.pickRequest") : t("send.noRequest")}</SelectItem>
+                {approvedReqs.map((r) => <SelectItem key={r.id} value={r.id}>{r.ref}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </Field>
+        )}
+      </FormFields>
+
+      <LinesHead
+        cols={LINE_COLS}
+        labels={[{ text: t("col.item") }, { text: t("col.lot") }, { text: t("stock.available"), end: true }, { text: t("col.vials"), end: true }, { text: t("col.doses"), end: true }, { text: "" }]}
+      />
+      {lines.length === 0 ? (
+        <EmptyState icon={Send} title={t("send.emptyTitle")} description={t("send.emptySub")} action={<Button variant="outline" onClick={addLine}><Plus /> {t("action.addLine")}</Button>} />
+      ) : (
+        <ul className="divide-y">
+          {lines.map((l, i) => {
+            const av = available(l);
+            return (
+              <LineRow key={`${l.itemId}-${i}`} cols={LINE_COLS}>
+                <Cell label={t("col.item")} wide>
+                  {l.auto ? (
+                    <FollowLabel name={itemById(l.itemId).name} from={followFrom(l.itemId)} changed={!!l.manual} onReset={() => resetFollow(i)} />
+                  ) : (
+                    <Select value={l.itemId} onValueChange={(v) => changeItem(i, v)}>
+                      <SelectTrigger className="w-full min-w-0" aria-label={t("col.item")}><SelectValue placeholder={t("pick.item")} /></SelectTrigger>
+                      <SelectContent>{stocked.map((it) => <SelectItem key={it.id} value={it.id}>{it.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                  )}
+                </Cell>
+                <Cell label={t("col.lot")} wide>
+                  <Select value={l.batchId} onValueChange={(v) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, batchId: v } : x)))} disabled={!l.itemId}>
+                    <SelectTrigger className="w-full min-w-0 font-mono text-xs" aria-label={t("col.lot")}><SelectValue placeholder={t("pick.lot")} /></SelectTrigger>
+                    <SelectContent>
+                      {lotOptions(l.itemId).map((o) => (
+                        <SelectItem key={o.batchId} value={o.batchId} className="font-mono text-xs">
+                          {o.lot} · {date(o.expiry)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Cell>
+                <Cell label={t("stock.available")} end>
+                  <span className="text-sm tabular text-muted-foreground">{num(av)}</span>
+                </Cell>
+                <Cell label={t("col.vials")}>
+                  <NumInput value={l.vials} max={av} label={`${itemById(l.itemId).name} ${t("col.vials")}`} onChange={(v) => setVials(i, v)} />
+                </Cell>
+                <Cell label={t("col.doses")} end>
+                  <span className={cn("text-sm tabular", l.vials > av ? "text-destructive" : "text-muted-foreground")}>{num(l.vials * itemById(l.itemId).packSize)}</span>
+                </Cell>
+                <RemoveLine onClick={() => removeLine(i)} />
+              </LineRow>
+            );
+          })}
+        </ul>
+      )}
+
+      <FormFooter
+        left={lines.length > 0 && <Button variant="outline" onClick={addLine}><Plus /> {t("action.addLine")}</Button>}
+        stats={<>
+          <FooterStat label={t("col.lines")} value={filledLines.length} />
+          <FooterStat label={t("col.vials")} value={num(totalVials)} danger={anyOver} />
+          <FooterStat label={t("col.doses")} value={num(totalDoses)} />
+        </>}
+        note={t(mode === "normal" ? "send.note" : "send.noteRedist")}
+      >
+        <Button disabled={invalid || busy} onClick={submit}>
+          {busy && <Loader2 className="animate-spin" />}
+          {t(mode === "normal" ? "send.dispatch" : "send.dispatchRedist")}
+        </Button>
+      </FormFooter>
+    </Card>
+  );
+}
+
+/* ---------------- Monthly distribution (Region) ---------------- */
+function Distribution() {
+  const { t } = useT();
+  const places = childrenOf(regionId()).filter((l) => l.active);
+  const [grid, setGrid] = useState<Record<string, Record<string, number>>>({});
+  // diluent and supply numbers the user typed over the suggested ones
+  const [fixed, setFixed] = useState<Record<string, Record<string, number>>>({});
+  const [q, setQ] = useState("");
+  const set = (p: string, i: string, v: number) => setGrid((g) => ({ ...g, [p]: { ...(g[p] ?? {}), [i]: v } }));
+  const setFix = (p: string, i: string, v: number | undefined) =>
+    setFixed((g) => {
+      const row = { ...(g[p] ?? {}) };
+      if (v === undefined) delete row[i];
+      else row[i] = v;
+      return { ...g, [p]: row };
+    });
+  // what follows the vaccines (diluents and admin supply rules), one column each after the vaccines
+  const followers = [...followTotals(antigens.map((a) => ({ antigenId: a.id, vials: 1 }))).keys()].map(itemById);
+  const suggested = (p: string) => followTotals(antigens.map((a) => ({ antigenId: a.id, vials: grid[p]?.[a.id] ?? 0 })));
+  const value = (p: string, i: string) =>
+    antigens.some((a) => a.id === i) ? (grid[p]?.[i] ?? 0) : (fixed[p]?.[i] ?? suggested(p).get(i)?.packs ?? 0);
+  const columns = [...antigens, ...followers];
+  const colTotal = (i: string) => places.reduce((s, p) => s + value(p.id, i), 0);
+  const regionVials = (i: string) => packsOf(i, lotsOf(regionId()).filter((l) => l.itemId === i).reduce((s, l) => s + l.doses, 0));
+  const rowTotal = (p: string) => antigens.reduce((a, it) => a + (grid[p]?.[it.id] ?? 0), 0);
+  const filled = places.filter((p) => rowTotal(p.id) > 0).length;
+  const totalVials = places.reduce((s, p) => s + rowTotal(p.id), 0);
+  const over = columns.some((a) => colTotal(a.id) > regionVials(a.id));
+  const shown = places.filter((p) => p.name.toLowerCase().includes(q.trim().toLowerCase()));
+  const { reload } = useSession();
+  const [busy, setBusy] = useState(false);
+  // Place | one column per antigen, then per diluent / supply | row total (vaccine vials)
+  const cols = colsOf(`minmax(160px,1fr) repeat(${columns.length}, 96px) 80px`);
+
+  // one transfer per place, all sharing a batch_ref; lots split first-expiry-first; diluent follows its antigen
+  async function dispatchAll() {
+    setBusy(true);
+    const left = new Map(lotsOf(regionId()).filter((l) => daysUntil(l.expiry) > 0).map((l) => [l.batchId, packsOf(l.itemId, l.doses)]));
+    const take = (itemId: string, vials: number) => {
+      const out: { batch_id: number; vials: number }[] = [];
+      for (const l of lotsOf(regionId()).filter((x) => x.itemId === itemId && left.has(x.batchId))) {
+        if (vials <= 0) break;
+        const n = Math.min(vials, left.get(l.batchId)!);
+        if (n > 0) {
+          out.push({ batch_id: Number(l.batchId), vials: n });
+          left.set(l.batchId, left.get(l.batchId)! - n);
+          vials -= n;
+        }
+      }
+      return out;
+    };
+    const batchRef = crypto.randomUUID();
+    let ok = 0;
+    const failed: string[] = [];
+    for (const p of places) {
+      // nothing goes to a place with no vaccine vials; its diluent and supplies are as shown in the grid
+      if (!rowTotal(p.id)) continue;
+      const lines = columns.flatMap((it) => {
+        const v = value(p.id, it.id);
+        return v > 0 ? take(it.id, v) : [];
+      });
+      if (!lines.length) continue;
+      const { error } = await supabaseBrowser().rpc("rpc_dispatch", { p_to: locDb(p.id), p_lines: lines, p_batch_ref: batchRef });
+      if (error) failed.push(`${p.name}: ${errText(t, error)}`);
+      else ok++;
+    }
+    setBusy(false);
+    if (ok) toast.success(t("dist.done", { n: ok }));
+    if (failed.length) toast.error(failed.join("\n"));
+    if (!failed.length) {
+      setGrid({});
+      setFixed({});
+    }
+    await reload();
+  }
+
+  return (
+    <Card className="gap-0 py-0">
+      <FormFields>
+        <Field label={t("send.from")}>
+          <ReadOnlyBox>{locById(regionId()).name}</ReadOnlyBox>
+        </Field>
+        <Field label={t("col.place")} htmlFor="dist-q">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input id="dist-q" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("admin.searchPlaces")} className="h-9 pl-8" />
+          </div>
+        </Field>
+      </FormFields>
+
+      <div className="overflow-x-auto">
+        <div className="md:min-w-max">
+          <LinesHead cols={cols} labels={[{ text: t("col.place") }, ...columns.map((a) => ({ text: a.name, end: true })), { text: t("dist.total"), end: true }]} />
+          {shown.length === 0 ? (
+            <EmptyState title={t("table.noMatch")} />
+          ) : (
+            <ul className="divide-y">
+              {shown.map((p) => {
+                const rt = rowTotal(p.id);
+                return (
+                  <LineRow key={p.id} cols={cols}>
+                    <div className="col-span-2 min-w-0 md:col-span-1">
+                      <p className="truncate font-medium">{p.name}</p>
+                      {p.ownership && <p className="text-xs text-muted-foreground">{placeKind(t, p)}</p>}
+                    </div>
+                    {antigens.map((a) => (
+                      <Cell key={a.id} label={a.name}>
+                        <NumInput value={grid[p.id]?.[a.id] ?? 0} label={`${p.name} ${a.name}`} onChange={(v) => set(p.id, a.id, v)} />
+                      </Cell>
+                    ))}
+                    {followers.map((f) => {
+                      const changed = fixed[p.id]?.[f.id] !== undefined;
+                      return (
+                        <Cell key={f.id} label={f.name} className={cn("rounded-md md:bg-muted/40", changed && "md:ring-1 md:ring-primary/40")}>
+                          <NumInput
+                            value={value(p.id, f.id)}
+                            label={`${p.name} ${f.name} (${t("follow.with", { items: (suggested(p.id).get(f.id)?.from ?? []).map((x) => itemById(x).name).join(", ") || "—" })})`}
+                            onChange={(v) => setFix(p.id, f.id, v)}
+                          />
+                          {changed && (
+                            <button type="button" className="mt-0.5 block w-full text-right text-[11px] text-primary hover:underline" onClick={() => setFix(p.id, f.id, undefined)}>
+                              {t("follow.changed")} · ↺
+                            </button>
+                          )}
+                        </Cell>
+                      );
+                    })}
+                    <Cell label={t("dist.total")} end>
+                      <span className={cn("text-sm tabular", rt ? "font-medium" : "text-muted-foreground")}>{num(rt)}</span>
+                    </Cell>
+                  </LineRow>
+                );
+              })}
+            </ul>
+          )}
+          <div style={cols} className="hidden gap-3 border-t bg-muted/40 px-4 py-2.5 text-sm sm:px-6 md:grid md:[grid-template-columns:var(--cols)]">
+            <span className="font-medium">{t("dist.total")}</span>
+            {columns.map((a) => {
+              const tot = colTotal(a.id);
+              const av = regionVials(a.id);
+              return (
+                <span key={a.id} className={cn("text-right tabular", tot > av && "font-semibold text-destructive")}>
+                  {num(tot)} <span className="text-xs font-normal text-muted-foreground">/ {num(av)}</span>
+                </span>
+              );
+            })}
+            <span className="text-right font-medium tabular">{num(totalVials)}</span>
+          </div>
+        </div>
+      </div>
+
+      <FormFooter
+        left={<Button variant="outline" onClick={() => toast.success(t("dist.saved"))}>{t("dist.saveDraft")}</Button>}
+        stats={<>
+          <FooterStat label={t("dist.filled")} value={`${filled} / ${places.length}`} />
+          <FooterStat label={t("col.vials")} value={num(totalVials)} danger={over} />
+        </>}
+        note={t("dist.note")}
+      >
+        <Button disabled={!filled || over || busy} onClick={dispatchAll}>
+          {busy && <Loader2 className="animate-spin" />}
+          {t("dist.dispatch", { n: filled })}
+        </Button>
+      </FormFooter>
+    </Card>
+  );
+}
+
+/* ---------------- Receive (Region) ---------------- */
+type RcvLine = { itemId: string; lot: string; expiry: string; vials: number };
+const blankRcv = (): RcvLine => ({ itemId: "", lot: "", expiry: "", vials: 0 });
+
+function Receive() {
+  const { t } = useT();
+  const { reload } = useSession();
+  const [busy, setBusy] = useState(false);
+  const [source, setSource] = useState("");
+  const [lines, setLines] = useState<RcvLine[]>([blankRcv()]);
+  const valid = !!source && lines.every((l) => l.itemId && l.lot && l.expiry && l.vials > 0);
+  const started = lines.some((l) => l.itemId || l.lot || l.expiry || l.vials > 0);
+  const upd = (i: number, patch: Partial<RcvLine>) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  const totalVials = lines.reduce((s, l) => s + l.vials, 0);
+  const totalDoses = lines.reduce((s, l) => s + l.vials * itemById(l.itemId).packSize, 0);
+
+  async function submit() {
+    setBusy(true);
+    const { error } = await supabaseBrowser().rpc("rpc_receive", {
+      p_lines: lines.map((l) => ({ item_id: itemDb(l.itemId), lot: l.lot, expiry: l.expiry, vials: l.vials })),
+      p_source: source === "other" ? t("rcv.other") : source,
+    });
+    setBusy(false);
+    if (error) return toast.error(errText(t, error));
+    toast.success(t("rcv.done", { n: lines.length }));
+    setLines([blankRcv()]);
+    await reload();
+  }
+
+  return (
+    <Card className="gap-0 py-0">
+      <FormFields>
+        <Field label={t("rcv.source")}>
+          <Select value={source} onValueChange={setSource}>
+            <SelectTrigger className="w-full min-w-0" aria-label={t("rcv.source")}><SelectValue placeholder={t("pick.source")} /></SelectTrigger>
+            <SelectContent>
+              {["UNICEF", "Federal MoH", "WHO"].map((s) => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+              <SelectItem value="other">{t("rcv.other")}</SelectItem>
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field label={t("rcv.date")} hint={t("rcv.dateHint")}>
+          <ReadOnlyBox><span className="tabular-nums">{date(TODAY)}</span></ReadOnlyBox>
+        </Field>
+      </FormFields>
+
+      <LinesHead
+        cols={LINE_COLS}
+        labels={[{ text: t("col.item") }, { text: t("col.lot") }, { text: t("col.expiry") }, { text: t("col.vials"), end: true }, { text: t("col.doses"), end: true }, { text: "" }]}
+      />
+      <ul className="divide-y">
+        {lines.map((l, i) => (
+          <LineRow key={i} cols={LINE_COLS}>
+            <Cell label={t("col.item")} wide>
+              <Select value={l.itemId} onValueChange={(v) => upd(i, { itemId: v })}>
+                <SelectTrigger className="w-full min-w-0" aria-label={t("col.item")}><SelectValue placeholder={t("pick.item")} /></SelectTrigger>
+                <SelectContent>{items.map((it) => <SelectItem key={it.id} value={it.id}>{it.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </Cell>
+            <Cell label={t("col.lot")} wide>
+              <Input value={l.lot} onChange={(e) => upd(i, { lot: e.target.value.toUpperCase() })} placeholder="PT2512-A" aria-label={t("col.lot")} className="h-9 font-mono text-xs" />
+            </Cell>
+            <Cell label={t("col.expiry")} wide>
+              <Input
+                type="date"
+                value={l.expiry}
+                onChange={(e) => upd(i, { expiry: e.target.value })}
+                aria-label={t("col.expiry")}
+                aria-invalid={(!!l.expiry && daysUntil(l.expiry) <= 0) || undefined}
+                className="h-9"
+              />
+            </Cell>
+            <Cell label={t("col.vials")}>
+              <NumInput value={l.vials} label={`${itemById(l.itemId).name} ${t("col.vials")}`} onChange={(v) => upd(i, { vials: v })} />
+            </Cell>
+            <Cell label={t("col.doses")} end>
+              <span className="text-sm tabular text-muted-foreground">{num(l.vials * itemById(l.itemId).packSize)}</span>
+            </Cell>
+            <RemoveLine disabled={lines.length < 2} onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))} />
+          </LineRow>
+        ))}
+      </ul>
+
+      <FormFooter
+        left={<Button variant="outline" onClick={() => setLines((ls) => [...ls, blankRcv()])}><Plus /> {t("action.addLine")}</Button>}
+        stats={<>
+          <FooterStat label={t("col.lines")} value={lines.filter((l) => l.vials > 0).length} />
+          <FooterStat label={t("col.vials")} value={num(totalVials)} />
+          <FooterStat label={t("col.doses")} value={num(totalDoses)} />
+        </>}
+        note={started && !valid ? t("rcv.fillAll") : t("rcv.sub")}
+      >
+        <Button disabled={!valid || busy} onClick={submit}>
+          {busy && <Loader2 className="animate-spin" />}
+          {t("rcv.submit")}
+        </Button>
+      </FormFooter>
+    </Card>
+  );
+}
+
+/* ---------------- Discrepancies ---------------- */
+function Discrepancies() {
+  const { scope, location, reload } = useSession();
+  const { t } = useT();
+  const [res, setRes] = useState<Record<string, Discrepancy["resolution"]>>({});
+  const list = discrepanciesInScope(scope);
+  if (!location) return null;
+  if (list.length === 0) return <Card><EmptyState icon={Scale} title={t("disc.emptyTitle")} description={t("disc.emptySub")} /></Card>;
+  return (
+    <Card className="gap-0 py-0">
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="pl-6">{t("col.ref")}</TableHead>
+            <TableHead>{t("col.route")}</TableHead>
+            <TableHead>{t("col.item")}</TableHead>
+            <TableHead className="text-right">{t("disc.gap")}</TableHead>
+            <TableHead>{t("in.reason")}</TableHead>
+            <TableHead className="pr-6">{t("disc.resolution")}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {list.map((d) => {
+            const r = res[d.id] ?? d.resolution;
+            const canResolve = d.fromId === location.id || location.id === regionId();
+            return (
+              <TableRow key={d.id}>
+                <TableCell className="pl-6 font-mono text-xs">{d.transferRef}</TableCell>
+                <TableCell className="text-muted-foreground"><span className="text-foreground">{locById(d.fromId).name}</span> → <span className="text-foreground">{locById(d.toId).name}</span></TableCell>
+                <TableCell className="whitespace-nowrap">{itemById(d.itemId).name} <span className="font-mono text-xs text-muted-foreground">{d.lot}</span></TableCell>
+                <TableCell className="text-right">{d.sentVials - d.receivedVials}<span className="text-muted-foreground"> / {d.sentVials}</span></TableCell>
+                <TableCell>{t(`disc.${d.reason}`)}</TableCell>
+                <TableCell className="pr-6">
+                  {r === "PENDING" && canResolve ? (
+                    <Select
+                      onValueChange={async (v) => {
+                        const dbValue = v === "RETURNED_TO_SENDER" ? "RETURNED" : v;
+                        const { error } = await supabaseBrowser().rpc("rpc_resolve_discrepancy", { p_line: Number(d.id), p_resolution: dbValue });
+                        if (error) return toast.error(errText(t, error));
+                        setRes((x) => ({ ...x, [d.id]: v as Discrepancy["resolution"] }));
+                        toast.success(t("disc.resolved", { ref: d.transferRef, r: t(`disc.res.${v}`) }));
+                        await reload();
+                      }}
+                    >
+                      <SelectTrigger className="w-48" aria-label={t("disc.resolution")}><SelectValue placeholder={t("disc.resolve")} /></SelectTrigger>
+                      <SelectContent>
+                        {(["RETURNED_TO_SENDER", "FOUND", "LOST"] as const).map((x) => <SelectItem key={x} value={x}>{t(`disc.res.${x}`)}</SelectItem>)}
+                      </SelectContent>
+                    </Select>
+                  ) : (
+                    <StatusBadge tone={r === "PENDING" ? "warning" : r === "LOST" ? "danger" : "success"}>{t(`disc.res.${r}`)}</StatusBadge>
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+      </Table>
+    </Card>
+  );
+}
+
+/* ---------------- History ---------------- */
+const trTone: Record<Transfer["status"], Tone> = { DISPATCHED: "warning", RECEIVED: "success", RECEIVED_WITH_DISCREPANCY: "danger" };
+function History() {
+  const { scope } = useSession();
+  const { t } = useT();
+  const list = transfersInScope(scope).sort((a, b) => b.dispatchedAt.localeCompare(a.dispatchedAt));
+  return (
+    <Card className="gap-0 py-0">
+      <Table>
+        <TableHeader>
+          <TableRow className="hover:bg-transparent">
+            <TableHead className="pl-6">{t("col.ref")}</TableHead>
+            <TableHead>{t("col.route")}</TableHead>
+            <TableHead className="text-right">{t("col.lines")}</TableHead>
+            <TableHead>{t("col.sent")}</TableHead>
+            <TableHead className="pr-6">{t("col.status")}</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {list.map((tr) => (
+            <TableRow key={tr.id}>
+              <TableCell className="pl-6 whitespace-nowrap">
+                <span className="font-mono text-xs">{tr.ref}</span>
+                {tr.kind === "REDISTRIBUTION" && <span className="ml-2 text-xs text-muted-foreground">{t("tr.redistribution")}</span>}
+              </TableCell>
+              <TableCell className="text-muted-foreground"><span className="text-foreground">{locById(tr.fromId).name}</span> → <span className="text-foreground">{locById(tr.toId).name}</span></TableCell>
+              <TableCell className="text-right">{tr.lines.length}</TableCell>
+              <TableCell className="whitespace-nowrap text-muted-foreground">{dateTime(tr.dispatchedAt)}</TableCell>
+              <TableCell className="pr-6"><StatusBadge tone={trTone[tr.status]}>{t(`status.${tr.status}`)}</StatusBadge></TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+        <TableFooter className="bg-transparent">
+          <TableRow className="hover:bg-transparent">
+            <TableCell colSpan={5} className="pl-6 text-xs font-normal text-muted-foreground">{t("hist.count", { n: list.length })}</TableCell>
+          </TableRow>
+        </TableFooter>
+      </Table>
+    </Card>
+  );
+}

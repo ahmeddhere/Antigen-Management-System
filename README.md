@@ -1,36 +1,55 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Banadir EPI Stock
 
-## Getting Started
+Vaccine stock for Banadir Region: receive, request, transfer, daily usage, wastage, monthly reports.
 
-First, run the development server:
+- root: Next.js 16 app (App Router, shadcn/ui), web + mobile PWA: `app/`, `components/`, `hooks/`, `lib/`, `public/`
+- `supabase/` PostgreSQL schema, stock engine, RPCs, RLS, seed (Supabase CLI)
+- `docs/` plan, implementation plan, database design v2
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+## Run locally
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Requirements: Docker Desktop running, Node 20+.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+1. Start the database (first run downloads images, a few minutes):
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+       npx supabase start
 
-## Learn More
+   Studio (tables, SQL editor): http://127.0.0.1:54323
 
-To learn more about Next.js, take a look at the following resources:
+2. Create `.env.local` (values from `npx supabase status -o env`):
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+       NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321
+       NEXT_PUBLIC_SUPABASE_ANON_KEY=<PUBLISHABLE_KEY or ANON_KEY>
+       NEXT_PUBLIC_DEMO_PASSWORD=Demo1234!
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+   `NEXT_PUBLIC_DEMO_PASSWORD` is for local demos only. Leave it out anywhere real.
 
-## Deploy on Vercel
+3. Start the app:
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+       npm install
+       npm run dev -- -p 3100
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+   Open http://localhost:3100
+
+## Demo accounts (local seed, password Demo1234!)
+
+| Role | Email | Place |
+|---|---|---|
+| Admin | faadumo.cali@banadir.example | Banadir Region |
+| Region store | cabdullahi.nuur@banadir.example | Banadir Region |
+| DCC | cali.xasan@banadir.example | Hodan DCC |
+| Health facility | ruqiya.maxamed@banadir.example | Hodan Health Center |
+
+## Database
+
+- Reset to a clean demo state: `npx supabase db reset` (runs every migration and `supabase/seed.sql`)
+- Ledger check: `select * from app.check_invariants();` must return no rows
+- Clients only read (RLS). Every change goes through `public.rpc_*`, every stock change through `app.stock_post()`.
+
+## Status
+
+- Done: schema v2, stock engine, RPCs, RLS, seed, real email login and route protection.
+- Live data: after sign-in `lib/live.ts` loads everything the user may see (RLS) into the shapes the screens read, so Dashboard, Stock and the other screens show database data.
+- Writes wired to the database: wastage, usage (save, DCC late entry, one correction within 2 hours), transfers (confirm with differences, request create/approve/reject, send, redistribution, monthly distribution, receive, resolve differences).
+- Administration (ADMIN role only, enforced in the database by `app.require_admin()`): locations, items, lots, users, month closing and reopening, audit log. Accounts (create, email, password, delete) go through `app/api/admin/users` with the server-only `SUPABASE_SERVICE_ROLE_KEY`. Delete works only for records without history; otherwise deactivate.
+- Still demo-only: reports R1-R4 numbers. Next: report SQL functions.
