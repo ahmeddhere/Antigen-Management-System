@@ -66,14 +66,14 @@ export function DateRangePicker({ value, onChange, className }: { value: DateRan
           aria-label={`${t(`range.${value.preset}`)}: ${rangeText(value)}`}
           title={`${t(`range.${value.preset}`)}: ${rangeText(value)}`}
           className={cn(
-            "inline-flex h-9 items-center gap-2 rounded-lg border bg-card px-3 text-sm font-medium text-muted-foreground shadow-xs tabular transition-[color,box-shadow,border-color]",
+            "inline-flex h-9 items-center gap-2 rounded-full border bg-card px-3.5 text-sm font-medium text-muted-foreground shadow-xs tabular transition-[color,box-shadow,border-color]",
             "hover:border-primary/40 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/40 focus-visible:outline-none",
-            open && "border-primary/60 text-primary ring-[3px] ring-primary/15",
+            open && "border-primary/60 text-brand ring-[3px] ring-primary/15",
             className,
           )}
         >
           <CalendarDays className="size-4" aria-hidden />
-          <span className="text-foreground">{date(TODAY)}</span>
+          <span className="text-foreground">{value.preset === "custom" ? rangeText(value) : t(`range.${value.preset}`)}</span>
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" sideOffset={8} className="w-auto max-w-[calc(100vw-1.5rem)] rounded-xl p-0 shadow-raised">
@@ -90,7 +90,7 @@ export function DateRangePicker({ value, onChange, className }: { value: DateRan
               }}
               className={cn(
                 "h-7 rounded-md border px-2.5 text-xs whitespace-nowrap transition-colors",
-                draft.preset === p ? "border-primary/30 bg-primary/10 font-semibold text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+                draft.preset === p ? "border-primary/30 bg-brand-soft font-semibold text-brand" : "text-muted-foreground hover:bg-accent hover:text-foreground",
               )}
             >
               {t(`range.${p}`)}

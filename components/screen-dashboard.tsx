@@ -3,7 +3,7 @@ import { useMemo, useState, type CSSProperties } from "react";
 import Link from "next/link";
 import {
   AlertTriangle, ArrowRight, CircleSlash, ClipboardCheck, Clock, Inbox,
-  PackageCheck, RefreshCw, Search, Send, SlidersHorizontal, Truck,
+  PackageCheck, Search, Send, Truck,
 } from "lucide-react";
 import { useSession } from "@/lib/session";
 import { useT } from "@/lib/i18n";
@@ -11,7 +11,7 @@ import { useStored } from "@/lib/store";
 import { alertsFor, inTransit, incomingFor, nearestExpiry, requestsToApprove, totalsByItem, type Alert } from "@/lib/data";
 import { TODAY, itemById, locById, placeKind, transfers, type Transfer } from "@/lib/model";
 import { date, num } from "@/lib/format";
-import { daysIn, delta, localDay, parseRange, previousRange, within, type DateRange } from "@/lib/range";
+import { delta, localDay, parseRange, previousRange, within, type DateRange } from "@/lib/range";
 import { placeRow, placesUnder } from "@/lib/dash";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,7 @@ import { DateRangePicker, rangeText } from "./date-range-picker";
 import { DashSummary } from "./dash-summary";
 import { EmptyState, Qty, StatusBadge, type Tone } from "./common";
 import { VVM } from "./vvm";
+import { FilterMenu, Paged, optionsOf, useFilters, type FilterGroup } from "./data-table";
 
 const alertIcon: Record<Alert["kind"], typeof AlertTriangle> = {
   stockout: CircleSlash, expiry: Clock, discrepancy: AlertTriangle, missing: ClipboardCheck, transit: Truck, request: Inbox,
@@ -35,26 +36,16 @@ const delay = (i: number): CSSProperties => ({ animationDelay: `${i * 60}ms` });
 type Tab = "places" | "stock" | "movements" | "alerts" | "transit";
 
 export default function DashboardScreen() {
-  const { user, location, scope, reload } = useSession();
+  const { user, location, scope } = useSession();
   const { t } = useT();
   const [tabRaw, setTab] = useState<Tab | null>(null);
   const [q, setQ] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [updatedAt, setUpdatedAt] = useState(() => new Date());
+  const { filters, setFilters, pass } = useFilters();
   const [rawRange, , writeRange] = useStored("epi.dashRange");
   const range = useMemo(() => parseRange(rawRange), [rawRange]);
   if (!user || !location) return null;
 
   const setRange = (r: DateRange) => writeRange(JSON.stringify(r.preset === "custom" ? r : { preset: r.preset }));
-  async function refresh() {
-    setBusy(true);
-    try {
-      await reload();
-      setUpdatedAt(new Date());
-    } finally {
-      setBusy(false);
-    }
-  }
 
   const isFacility = location.level === "FACILITY";
   // overview of every place in view: a facility sees its own store, a DCC or the region every store under it
@@ -73,7 +64,6 @@ export default function DashboardScreen() {
 
   // ---------- figures for the chosen range ----------
   const prev = previousRange(range);
-  const days = daysIn(range);
   const dosesOf = (tr: Transfer) => tr.lines.reduce((s, l) => s + l.vials * itemById(l.itemId).packSize, 0);
 
   // one row per place directly under this one (plus its own store), worst first
@@ -95,10 +85,45 @@ export default function DashboardScreen() {
     .sort((a, b) => b.dispatchedAt.localeCompare(a.dispatchedAt));
   const needle = q.trim().toLowerCase();
   const has = (...s: string[]) => !needle || s.some((x) => x.toLowerCase().includes(needle));
-  const stockRows = totals.filter(({ item }) => has(item.name));
-  const alertRows = alerts.filter((a) => has(t(a.title, a.vars)));
-  const transitRows = transit.filter((tr) => has(tr.ref, locById(tr.fromId).name, locById(tr.toId).name));
-  const moveRows = movements.filter((tr) => has(tr.ref, locById(tr.fromId).name, locById(tr.toId).name));
+  // one value per row and filter group, so the options and the test read the same thing
+  type PlaceRow = (typeof placeRows)[number];
+  const placeStatus = (r: PlaceRow) => (r.out ? "out" : r.expiring ? "expiring" : "ok");
+  const placeReport = (r: PlaceRow) => (r.notReported ? "missing" : "done");
+  const stockStatus = (r: (typeof totals)[number]) => (r.doses === 0 ? "out" : "in");
+  const direction = (tr: Transfer) => [inStores(tr.toId) && "in", inStores(tr.fromId) && "out"].filter(Boolean) as string[];
+  const daysOut = (tr: Transfer) => Math.round((Date.parse(TODAY) - Date.parse(localDay(tr.dispatchedAt))) / 86_400_000);
+  const age = (tr: Transfer) => (daysOut(tr) >= 3 ? "late" : "recent");
+
+  const placeShown = placeRows.filter((r) => has(r.loc.name) && pass("status", placeStatus(r)) && pass("reporting", placeReport(r)));
+  const stockRows = totals.filter((r) => has(r.item.name) && pass("status", stockStatus(r)));
+  const alertRows = alerts.filter((a) => has(t(a.title, a.vars)) && pass("kind", a.kind));
+  const transitRows = transit.filter((tr) => has(tr.ref, locById(tr.fromId).name, locById(tr.toId).name) && pass("age", age(tr)));
+  const moveRows = movements.filter(
+    (tr) => has(tr.ref, locById(tr.fromId).name, locById(tr.toId).name) && pass("status", tr.status) && pass("direction", direction(tr)),
+  );
+
+  const statusLabel: Record<string, string> = { out: t("stock.out"), expiring: t("dash.expiringSoon"), ok: t("dash.ok"), in: t("filter.inStock") };
+  const filterGroups: Record<Tab, FilterGroup[]> = {
+    places: [
+      { id: "status", label: t("filter.status"), options: optionsOf(placeRows, placeStatus, (v) => statusLabel[v], ["out", "expiring", "ok"]) },
+      { id: "reporting", label: t("filter.reporting"), options: optionsOf(placeRows, placeReport, (v) => (v === "missing" ? t("filter.notReported") : t("dash.allReported")), ["missing", "done"]) },
+    ],
+    stock: [{ id: "status", label: t("filter.status"), options: optionsOf(totals, stockStatus, (v) => statusLabel[v], ["out", "in"]) }],
+    movements: [
+      { id: "status", label: t("filter.status"), options: optionsOf(movements, (tr) => tr.status, (v) => t(`status.${v}`), ["DISPATCHED", "RECEIVED", "RECEIVED_WITH_DISCREPANCY"]) },
+      {
+        id: "direction",
+        label: t("filter.direction"),
+        options: (["in", "out"] as const)
+          .map((d) => ({ value: d, label: t(`filter.${d}`), n: movements.filter((tr) => direction(tr).includes(d)).length }))
+          .filter((o) => o.n > 0),
+      },
+    ],
+    alerts: [
+      { id: "kind", label: t("filter.kind"), options: optionsOf(alerts, (a) => a.kind, (v) => t(`filter.kind.${v}`), ["stockout", "expiry", "discrepancy", "missing", "transit", "request"]) },
+    ],
+    transit: [{ id: "age", label: t("filter.age"), options: optionsOf(transit, age, (v) => t(`filter.${v}`), ["late", "recent"]) }],
+  };
 
   const tabs: { id: Tab; label: string; n?: number }[] = [
     ...(isFacility ? [] : [{ id: "places" as const, label: t("dash.places"), n: placeRows.length }]),
@@ -108,37 +133,23 @@ export default function DashboardScreen() {
     { id: "transit", label: t("dash.transit"), n: transit.length },
   ];
   const FirstIcon = tasks[0]?.icon;
-  const time = updatedAt.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Mogadishu" });
   return (
-    <div className="space-y-5">
-      {/* header: title left; live status, refresh and the range picker right */}
-      <div className={cn(enter, "flex flex-wrap items-end justify-between gap-3")}>
-        <div className="min-w-0">
-          <p className="text-sm text-muted-foreground">
+    <div className="space-y-6">
+      {/* header: greeting and place left; the range picker right (data updates live, no refresh needed) */}
+      <div className={cn(enter, "flex flex-wrap items-end justify-between gap-4")}>
+        <div className="min-w-0 space-y-1">
+          <h1 className="text-[28px] leading-tight font-semibold tracking-tight text-pretty">
             {hello}, {user.name.split(" ")[0]}
-          </p>
-          <h1 className="mt-0.5 text-2xl font-semibold tracking-tight">{t("dash.overview")}</h1>
-          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-            <span>
-              {location.name}
-              {location.parentId ? ` · ${locById(location.parentId).name}` : ""}
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border bg-card px-2 py-0.5 text-xs">
-              <span className="relative flex size-1.5">
-                <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-60" />
-                <span className="relative inline-flex size-1.5 rounded-full bg-success" />
-              </span>
-              {t("dash.live")} · {t("dash.updated", { time })}
-            </span>
+          </h1>
+          <p className="text-sm text-muted-foreground tabular">
+            {location.name}
+            {location.parentId ? ` · ${locById(location.parentId).name}` : ""}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="outline" size="icon" className="size-9 rounded-lg" onClick={refresh} disabled={busy} aria-label={t("dash.refresh")} title={t("dash.refresh")}>
-            <RefreshCw className={cn(busy && "animate-spin")} />
-          </Button>
           <DateRangePicker value={range} onChange={setRange} />
           {tasks[0] && FirstIcon && (
-            <Button asChild className="h-9 rounded-lg shadow-sm">
+            <Button asChild className="h-9 rounded-full px-4 shadow-sm">
               <Link href={tasks[0].href}>
                 <FirstIcon aria-hidden />
                 {tasks[0].cta}
@@ -148,106 +159,114 @@ export default function DashboardScreen() {
         </div>
       </div>
 
+      {/* needs you today: one line per open task, each a link to where it is done */}
       {tasks.length > 0 && (
-        <div className={cn(enter, "overflow-hidden rounded-xl border border-primary/20 bg-card shadow-card")} style={delay(1)}>
-          {tasks.map((task, i) => {
-            const Icon = task.icon;
-            return (
-              <div key={i} className={cn("flex flex-wrap items-center gap-3 px-4 py-2.5", i > 0 && "border-t")}>
-                <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary/10 text-primary">
-                  <Icon className="size-4" aria-hidden />
-                </span>
-                <p className="min-w-0 flex-1 text-sm">{task.text}</p>
-                {i > 0 && (
-                  <Button asChild size="sm" variant="outline">
-                    <Link href={task.href}>{task.cta}</Link>
-                  </Button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <section
+          aria-label={t("dash.needsYou")}
+          className={cn(enter, "flex flex-col gap-1 rounded-2xl border bg-card p-2 shadow-card sm:flex-row sm:items-center sm:gap-2")}
+          style={delay(1)}
+        >
+          <p className="px-3 py-1.5 text-xs font-semibold tracking-wide whitespace-nowrap text-muted-foreground uppercase">{t("dash.needsYou")}</p>
+          <ul className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:flex-wrap">
+            {tasks.map((task) => {
+              const Icon = task.icon;
+              return (
+                <li key={task.href} className="min-w-0">
+                  <Link
+                    href={task.href}
+                    className="group flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
+                  >
+                    <span className="grid size-7 shrink-0 place-items-center rounded-lg bg-brand-soft text-brand">
+                      <Icon className="size-3.5" aria-hidden />
+                    </span>
+                    <span className="min-w-0 truncate">{task.text}</span>
+                    <ArrowRight className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:translate-x-0.5" aria-hidden />
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
 
       {/* one summary: stock now, then the chosen range, then the chart */}
-      <section className={cn(enter, "space-y-3")} style={delay(2)}>
-        <div className="flex flex-wrap items-center justify-between gap-3 px-1">
-          <h2 className="flex items-center gap-2 font-semibold tracking-tight">
-            {t("dash.summary")}
-            {!isFacility && (
-              <span className="rounded-full border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground tabular">
-                {location.name} · {placeRows.length} {t("dash.places").toLowerCase()}
-              </span>
-            )}
-          </h2>
-          <span className="text-xs text-muted-foreground tabular">{rangeText(range)} · {t("range.days", { n: days })}</span>
-        </div>
-
+      <section className={cn(enter, "space-y-4")} style={delay(2)}>
+        <h2 className="sr-only">{t("dash.summary")}</h2>
         <DashSummary root={location} stores={stores} range={range} />
       </section>
 
       {/* tabbed table */}
-      <section className={cn(enter, "overflow-hidden rounded-xl border bg-card shadow-card")} style={delay(7)}>
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 pt-2 sm:px-5">
-          <div className="-mb-px flex gap-5 overflow-x-auto" role="tablist">
+      <section className={cn(enter, "overflow-hidden rounded-2xl border bg-card shadow-card")} style={delay(7)}>
+        {/* pill tabs, same shape as the chart switcher above */}
+        <div className="border-b px-4 pt-4 pb-3 sm:px-5">
+          <div className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-1" role="tablist">
             {tabs.map((tb) => (
               <button
                 key={tb.id}
                 type="button"
                 role="tab"
                 aria-selected={tab === tb.id}
-                onClick={() => setTab(tb.id)}
+                onClick={() => {
+                  setTab(tb.id);
+                  setFilters({});
+                }}
                 className={cn(
-                  "inline-flex items-center gap-1.5 border-b-2 border-transparent py-3 text-sm whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground",
-                  tab === tb.id && "border-primary font-medium text-foreground",
+                  "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-sm whitespace-nowrap text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none",
+                  tab === tb.id && "bg-primary font-medium text-primary-foreground hover:bg-primary hover:text-primary-foreground",
                 )}
               >
                 {tb.label}
                 {tb.n ? (
-                  <span className={cn("rounded-full px-1.5 text-[11px] font-medium tabular transition-colors", tab === tb.id ? "bg-primary/10 text-primary" : "bg-muted")}>{tb.n}</span>
+                  <span
+                    className={cn(
+                      "min-w-5 rounded-full px-1.5 text-center text-[11px] font-semibold tabular transition-colors",
+                      tab === tb.id ? "bg-primary-foreground/15 text-primary-foreground" : "bg-muted text-foreground/70",
+                    )}
+                  >
+                    {tb.n}
+                  </span>
                 ) : null}
               </button>
             ))}
           </div>
-          <div className="flex items-center gap-2 pb-2">
-            <div className="relative">
+          <div className="mt-3 flex items-center gap-2">
+            <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("cmd.search")} aria-label={t("cmd.search")} className="h-8 w-44 pl-8 sm:w-56" />
+              <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("cmd.search")} aria-label={t("cmd.search")} className="pl-8" />
             </div>
-            <Button asChild variant="outline" size="sm" className="h-8">
-              <Link href={tab === "transit" || tab === "movements" ? "/transfers" : "/stock"}>
-                <SlidersHorizontal aria-hidden />
-                {tab === "transit" || tab === "movements" ? t("nav.transfers") : t("dash.openStock")}
-              </Link>
-            </Button>
+            <FilterMenu groups={filterGroups[tab]} value={filters} onChange={setFilters} />
           </div>
         </div>
 
         <div key={tab} className="animate-in fade-in duration-300">
-          {tab === "places" && (
+          {tab === "places" &&
+            (placeShown.length === 0 ? (
+              <EmptyState icon={Search} title={t("table.noMatch")} />
+            ) : (
+            <Paged rows={placeShown}>{(page) => (
             <Table>
-              <TableHeader className="bg-muted/50">
+              <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead className="pl-5">{t("col.place")}</TableHead>
-                  <TableHead className="text-right">{t("col.onHand")}</TableHead>
-                  <TableHead className="hidden text-right md:table-cell">{t("col.expiringSoon")}</TableHead>
-                  <TableHead className="text-right">{t("col.usedRange")}</TableHead>
+                  <TableHead>{t("col.place")}</TableHead>
+                  <TableHead>{t("col.onHand")}</TableHead>
+                  <TableHead className="hidden md:table-cell">{t("col.expiringSoon")}</TableHead>
+                  <TableHead>{t("col.usedRange")}</TableHead>
                   <TableHead className="hidden lg:table-cell">{t("col.reporting")}</TableHead>
-                  <TableHead className="pr-5 text-right">{t("col.status")}</TableHead>
+                  <TableHead>{t("col.status")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {placeRows.filter((r) => has(r.loc.name)).map((r) => {
+                {page.map((r) => {
                   const change = delta(r.used, r.usedBefore);
                   return (
                     <TableRow key={r.loc.id} className="h-14">
-                      <TableCell className="pl-5">
+                      <TableCell>
                         <p className="font-medium">{r.own ? t("dash.ownStore", { name: r.loc.name }) : r.loc.name}</p>
                         <p className="text-xs text-muted-foreground">{placeKind(t, r.loc)}</p>
                       </TableCell>
-                      <TableCell className="text-right font-medium tabular">{num(r.onHand)}</TableCell>
-                      <TableCell className={cn("hidden text-right tabular md:table-cell", r.expiring ? "text-warning" : "text-muted-foreground")}>{r.expiring ? num(r.expiring) : "—"}</TableCell>
-                      <TableCell className="text-right tabular">
+                      <TableCell className="font-medium tabular">{num(r.onHand)}</TableCell>
+                      <TableCell className={cn("hidden tabular md:table-cell", r.expiring ? "text-warning" : "text-muted-foreground")}>{r.expiring ? num(r.expiring) : "—"}</TableCell>
+                      <TableCell className="tabular">
                         <span className="font-medium">{num(r.used)}</span>
                         {change !== null && Math.abs(change) >= 0.05 && (
                           <span className={cn("ml-1.5 text-xs", change > 0 ? "text-success" : "text-destructive")}>
@@ -262,7 +281,7 @@ export default function DashboardScreen() {
                           <span className="text-xs text-muted-foreground">{t("dash.allReported")}</span>
                         )}
                       </TableCell>
-                      <TableCell className="pr-5 text-right">
+                      <TableCell>
                         {r.out ? (
                           <StatusBadge tone="danger">{t("dash.outN", { n: r.out })}</StatusBadge>
                         ) : r.expiring ? (
@@ -276,39 +295,42 @@ export default function DashboardScreen() {
                 })}
               </TableBody>
             </Table>
-          )}
+            )}</Paged>
+            ))}
 
           {tab === "stock" &&
             (stockRows.length === 0 ? (
               <EmptyState icon={Search} title={t("table.noMatch")} />
             ) : (
+              <Paged rows={stockRows}>{(page) => (
               <Table>
-                <TableHeader className="bg-muted/50">
+                <TableHeader>
                   <TableRow className="hover:bg-transparent">
-                    <TableHead className="pl-5">{t("col.antigen")}</TableHead>
+                    <TableHead>{t("col.antigen")}</TableHead>
                     <TableHead className="hidden w-[32%] md:table-cell"><span className="sr-only">{t("col.share")}</span></TableHead>
-                    <TableHead className="text-right">{t("col.onHand")}</TableHead>
-                    <TableHead className="pr-5">{t("col.nearestExpiry")}</TableHead>
+                    <TableHead>{t("col.onHand")}</TableHead>
+                    <TableHead>{t("col.nearestExpiry")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {stockRows.map(({ item, doses }) => {
+                  {page.map(({ item, doses }) => {
                     const exp = nearestExpiry(stores, item.id);
                     return (
                       <TableRow key={item.id} className="h-14">
-                        <TableCell className="pl-5 font-medium">{item.name}</TableCell>
+                        <TableCell className="font-medium">{item.name}</TableCell>
                         <TableCell className="hidden md:table-cell">
                           <Progress value={(doses / max) * 100} className="h-1.5 bg-muted" aria-label={item.name} />
                         </TableCell>
-                        <TableCell className="text-right">
+                        <TableCell>
                           {doses === 0 ? <StatusBadge tone="danger">{t("stock.out")}</StatusBadge> : <Qty itemId={item.id} doses={doses} />}
                         </TableCell>
-                        <TableCell className="pr-5">{exp ? <VVM expiry={exp} /> : <span className="text-muted-foreground">—</span>}</TableCell>
+                        <TableCell>{exp ? <VVM expiry={exp} /> : <span className="text-muted-foreground">—</span>}</TableCell>
                       </TableRow>
                     );
                   })}
                 </TableBody>
               </Table>
+              )}</Paged>
             ))}
 
           {tab === "movements" &&
@@ -317,32 +339,34 @@ export default function DashboardScreen() {
             ) : moveRows.length === 0 ? (
               <EmptyState icon={Search} title={t("table.noMatch")} />
             ) : (
+              <Paged rows={moveRows}>{(page) => (
               <Table>
-                <TableHeader className="bg-muted/50">
+                <TableHeader>
                   <TableRow className="hover:bg-transparent">
-                    <TableHead className="pl-5">{t("col.ref")}</TableHead>
+                    <TableHead>{t("col.ref")}</TableHead>
                     <TableHead>{t("col.route")}</TableHead>
-                    <TableHead className="hidden text-right sm:table-cell">{t("col.doses")}</TableHead>
+                    <TableHead className="hidden sm:table-cell">{t("col.doses")}</TableHead>
                     <TableHead className="hidden md:table-cell">{t("col.dispatched")}</TableHead>
-                    <TableHead className="pr-5 text-right">{t("col.status")}</TableHead>
+                    <TableHead>{t("col.status")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {moveRows.map((tr) => (
+                  {page.map((tr) => (
                     <TableRow key={tr.id} className="h-14">
-                      <TableCell className="pl-5 font-medium whitespace-nowrap">{tr.ref}</TableCell>
+                      <TableCell className="font-medium whitespace-nowrap">{tr.ref}</TableCell>
                       <TableCell className="text-muted-foreground">
                         <span className="text-foreground">{locById(tr.fromId).name}</span> → <span className="text-foreground">{locById(tr.toId).name}</span>
                       </TableCell>
-                      <TableCell className="hidden text-right tabular sm:table-cell">{num(dosesOf(tr))}</TableCell>
+                      <TableCell className="hidden tabular sm:table-cell">{num(dosesOf(tr))}</TableCell>
                       <TableCell className="hidden whitespace-nowrap text-muted-foreground tabular md:table-cell">{date(localDay(tr.dispatchedAt))}</TableCell>
-                      <TableCell className="pr-5 text-right">
+                      <TableCell>
                         <StatusBadge tone={statusTone[tr.status]}>{t(`status.${tr.status}`)}</StatusBadge>
                       </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
               </Table>
+              )}</Paged>
             ))}
 
           {tab === "alerts" &&
@@ -380,24 +404,25 @@ export default function DashboardScreen() {
             ) : transitRows.length === 0 ? (
               <EmptyState icon={Search} title={t("table.noMatch")} />
             ) : (
+              <Paged rows={transitRows}>{(page) => (
               <Table>
-                <TableHeader className="bg-muted/50">
+                <TableHeader>
                   <TableRow className="hover:bg-transparent">
-                    <TableHead className="pl-5">{t("col.ref")}</TableHead>
+                    <TableHead>{t("col.ref")}</TableHead>
                     <TableHead>{t("col.route")}</TableHead>
-                    <TableHead className="pr-5 text-right">{t("col.sent")}</TableHead>
+                    <TableHead>{t("col.sent")}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {transitRows.map((tr) => {
-                    const ago = Math.round((Date.parse(TODAY) - Date.parse(localDay(tr.dispatchedAt))) / 86_400_000);
+                  {page.map((tr) => {
+                    const ago = daysOut(tr);
                     return (
                       <TableRow key={tr.id} className="h-14">
-                        <TableCell className="pl-5 font-medium whitespace-nowrap">{tr.ref}</TableCell>
+                        <TableCell className="font-medium whitespace-nowrap">{tr.ref}</TableCell>
                         <TableCell className="text-muted-foreground">
                           <span className="text-foreground">{locById(tr.fromId).name}</span> → <span className="text-foreground">{locById(tr.toId).name}</span>
                         </TableCell>
-                        <TableCell className="pr-5 text-right">
+                        <TableCell>
                           <StatusBadge tone={ago >= 3 ? "warning" : "neutral"} dot={ago >= 3}>{t("dash.daysAgo", { n: ago })}</StatusBadge>
                         </TableCell>
                       </TableRow>
@@ -405,6 +430,7 @@ export default function DashboardScreen() {
                   })}
                 </TableBody>
               </Table>
+              )}</Paged>
             ))}
         </div>
       </section>

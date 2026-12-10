@@ -3,102 +3,112 @@
 
 @custom-variant dark (&:is(.dark *));
 
-/* Banadir EPI — calm clinical system.
-   One teal-blue accent for action. Status colours carry meaning only and always ship with an icon or text:
+/* Antigen Management design system (claude.ai artifact "Antigen Management Design System").
+   Ref 1 gives the sidebar and data-table shapes; Ref 2 gives everything else: deep ink, soft lavender canvas, one violet accent.
+   Status colours carry meaning only and always ship with an icon or text:
    success = stock ok / received · warning = expiring / VVM 3 / low · destructive = stock-out / expired / rejected · info = in transit / pending. */
 
 :root {
   --radius: 0.75rem;
-  --background: oklch(0.982 0.003 240);
-  --foreground: oklch(0.2 0.025 255);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.2 0.025 255);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.2 0.025 255);
-  --primary: oklch(0.5 0.11 230);
-  --primary-foreground: oklch(0.99 0 0);
-  --secondary: oklch(0.962 0.006 240);
-  --secondary-foreground: oklch(0.24 0.025 255);
-  --muted: oklch(0.962 0.005 240);
-  --muted-foreground: oklch(0.5 0.022 255);
-  --accent: oklch(0.955 0.012 230);
-  --accent-foreground: oklch(0.22 0.03 250);
-  --destructive: oklch(0.56 0.2 25);
-  --warning: oklch(0.58 0.15 55);
-  --warning-soft: oklch(0.965 0.045 82);
-  --success: oklch(0.52 0.11 160);
-  --success-soft: oklch(0.962 0.035 165);
-  --destructive-soft: oklch(0.965 0.025 18);
-  --info: oklch(0.5 0.11 230);
-  --info-soft: oklch(0.96 0.025 230);
-  --border: oklch(0.918 0.008 245);
-  --input: oklch(0.89 0.01 245);
-  --ring: oklch(0.55 0.12 230);
-  --chart-1: oklch(0.5 0.11 230);
-  --chart-2: oklch(0.78 0.06 220);
-  --chart-3: oklch(0.7 0.14 70);
-  --chart-4: oklch(0.6 0.11 165);
-  --chart-5: oklch(0.6 0.19 25);
-  --sidebar: oklch(0.972 0.005 240);
-  --sidebar-foreground: oklch(0.38 0.025 255);
-  --sidebar-primary: oklch(0.5 0.11 230);
-  --sidebar-primary-foreground: oklch(0.99 0 0);
-  --sidebar-accent: oklch(1 0 0);
-  --sidebar-accent-foreground: oklch(0.2 0.025 255);
-  --sidebar-border: oklch(0.918 0.008 245);
-  --sidebar-ring: oklch(0.55 0.12 230);
-  --elev-xs: 0 1px 2px oklch(0.2 0.03 255 / 5%);
-  --elev-card: 0 1px 2px oklch(0.2 0.03 255 / 4%), 0 1px 3px oklch(0.2 0.03 255 / 4%);
-  --elev-raised: 0 1px 2px oklch(0.2 0.03 255 / 5%), 0 8px 24px -6px oklch(0.2 0.03 255 / 10%);
+  --background: #f3f2f7; /* canvas */
+  --foreground: #1d1b2c; /* ink */
+  --card: #ffffff; /* surface */
+  --card-foreground: #1d1b2c;
+  --popover: #ffffff;
+  --popover-foreground: #1d1b2c;
+  --primary: #1f1d33;
+  --primary-foreground: #ffffff;
+  --secondary: #f7f7fa; /* surface-muted */
+  --secondary-foreground: #1d1b2c;
+  --muted: #f7f7fa;
+  --muted-foreground: #64617a; /* ink-muted */
+  --subtle: #8d8aa0; /* ink-subtle: placeholders, decorative icons */
+  --accent: #ece9fc; /* brand-soft */
+  --accent-foreground: #1d1b2c;
+  --brand: #5b4bd6;
+  --brand-soft: #ece9fc;
+  --destructive: #c2410c;
+  --destructive-soft: #fde6db;
+  --warning: #8a5d00;
+  --warning-soft: #fff3c4;
+  --success: #17804a;
+  --success-soft: #e2f5e9;
+  --info: #5b4bd6;
+  --info-soft: #ece9fc;
+  --border: #e9e8ef;
+  --input: #d9d7e3; /* border-strong */
+  --ring: #7b6ef0; /* focus-ring */
+  --table-head: #efeef4;
+  --chart-1: #6c5ce7;
+  --chart-2: #bdb5f4;
+  --chart-3: #e9a90c;
+  --chart-4: #22a06b;
+  --chart-5: #e8590c;
+  --sidebar: #1f1d33;
+  --sidebar-foreground: #c9c6dc;
+  --sidebar-primary: #e7e3fd; /* active pill */
+  --sidebar-primary-foreground: #1f1d33;
+  --sidebar-accent: #2d2b46; /* hover */
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #33314b;
+  --sidebar-ring: #a99dff;
+  --elev-xs: 0 1px 2px rgba(31, 29, 51, 0.05);
+  --elev-card: 0 1px 2px rgba(31, 29, 51, 0.04);
+  --elev-raised: 0 2px 6px rgba(31, 29, 51, 0.06), 0 16px 36px -10px rgba(31, 29, 51, 0.18);
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 .dark {
-  --background: oklch(0.14 0.012 255);
-  --foreground: oklch(0.96 0.005 250);
-  --card: oklch(0.18 0.014 255);
-  --card-foreground: oklch(0.96 0.005 250);
-  --popover: oklch(0.2 0.015 255);
-  --popover-foreground: oklch(0.96 0.005 250);
-  --primary: oklch(0.76 0.11 220);
-  --primary-foreground: oklch(0.18 0.03 240);
-  --secondary: oklch(0.24 0.015 255);
-  --secondary-foreground: oklch(0.96 0.005 250);
-  --muted: oklch(0.23 0.014 255);
-  --muted-foreground: oklch(0.72 0.018 255);
-  --accent: oklch(0.25 0.02 245);
-  --accent-foreground: oklch(0.96 0.005 250);
-  --destructive: oklch(0.7 0.18 22);
-  --warning: oklch(0.8 0.14 75);
-  --warning-soft: oklch(0.27 0.05 70);
-  --success: oklch(0.76 0.13 162);
-  --success-soft: oklch(0.25 0.045 165);
-  --destructive-soft: oklch(0.27 0.06 20);
-  --info: oklch(0.76 0.11 220);
-  --info-soft: oklch(0.26 0.045 230);
-  --border: oklch(1 0 0 / 8%);
-  --input: oklch(1 0 0 / 13%);
-  --ring: oklch(0.76 0.11 220);
-  --chart-1: oklch(0.76 0.11 220);
-  --chart-2: oklch(0.48 0.05 230);
-  --chart-3: oklch(0.8 0.14 75);
-  --chart-4: oklch(0.74 0.13 162);
-  --chart-5: oklch(0.7 0.18 22);
-  --sidebar: oklch(0.12 0.011 255);
-  --sidebar-foreground: oklch(0.78 0.015 255);
-  --sidebar-primary: oklch(0.76 0.11 220);
-  --sidebar-primary-foreground: oklch(0.18 0.03 240);
-  --sidebar-accent: oklch(0.2 0.016 255);
-  --sidebar-accent-foreground: oklch(0.96 0.005 250);
-  --sidebar-border: oklch(1 0 0 / 7%);
-  --sidebar-ring: oklch(0.76 0.11 220);
-  --elev-xs: 0 1px 2px oklch(0 0 0 / 30%);
-  --elev-card: 0 1px 2px oklch(0 0 0 / 30%);
-  --elev-raised: 0 1px 2px oklch(0 0 0 / 30%), 0 12px 32px -8px oklch(0 0 0 / 50%);
+  --background: #0e0d18;
+  --foreground: #f2f1f8;
+  --card: #191827;
+  --card-foreground: #f2f1f8;
+  --popover: #1d1c2d;
+  --popover-foreground: #f2f1f8;
+  --primary: #e7e3fd;
+  --primary-foreground: #1f1d33;
+  --secondary: #211f31;
+  --secondary-foreground: #f2f1f8;
+  --muted: #211f31;
+  --muted-foreground: #a7a4bb;
+  --subtle: #7c7993;
+  --accent: #2a2550;
+  --accent-foreground: #f2f1f8;
+  --brand: #a99dff;
+  --brand-soft: #2a2550;
+  --destructive: #ff8a65;
+  --destructive-soft: #3d1f17;
+  --warning: #f2c14e;
+  --warning-soft: #3a2f12;
+  --success: #4ad08a;
+  --success-soft: #173326;
+  --info: #a99dff;
+  --info-soft: #2a2550;
+  --border: #2a2840;
+  --input: #3a3852;
+  --ring: #a99dff;
+  --table-head: #252336;
+  --chart-1: #a99dff;
+  --chart-2: #5b5390;
+  --chart-3: #f2c14e;
+  --chart-4: #4ad08a;
+  --chart-5: #ff8a65;
+  --sidebar: #15141f;
+  --sidebar-foreground: #b5b2c9;
+  --sidebar-primary: #e7e3fd;
+  --sidebar-primary-foreground: #1f1d33;
+  --sidebar-accent: #23213a;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #2a2840;
+  --sidebar-ring: #a99dff;
+  --elev-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --elev-card: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --elev-raised: 0 2px 6px rgba(0, 0, 0, 0.35), 0 16px 36px -10px rgba(0, 0, 0, 0.6);
 }
 
 @theme inline {
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -122,6 +132,10 @@
   --color-success-soft: var(--success-soft);
   --color-info: var(--info);
   --color-info-soft: var(--info-soft);
+  --color-brand: var(--brand);
+  --color-brand-soft: var(--brand-soft);
+  --color-subtle: var(--subtle);
+  --color-table-head: var(--table-head);
   --shadow-card: var(--elev-card);
   --shadow-raised: var(--elev-raised);
   --color-border: var(--border);
@@ -152,7 +166,7 @@
   }
   body {
     @apply bg-background text-foreground;
-    font-feature-settings: "cv11", "ss01";
+    font-weight: 500;
     -webkit-tap-highlight-color: transparent;
   }
   /* numbers in tables and figures line up */
@@ -173,6 +187,60 @@
   a {
     touch-action: manipulation;
   }
+}
+
+/* Outside @layer on purpose: these must beat the utility classes (h-11 and so on). */
+/* Desktop scales with the window: 16px at 1440px wide and up, down to 14px on smaller
+   laptops or 125-150% Windows scaling, so the layout keeps the same proportions.
+   Phones and tablets stay at 16px (inputs under 16px make iOS zoom). */
+@media (min-width: 1024px) {
+  html {
+    font-size: clamp(14px, 1.1112vw, 16px);
+  }
+}
+/* Short windows: tighter sidebar so the whole menu fits without scrolling */
+@media (min-width: 768px) and (max-height: 760px) {
+  [data-sidebar="menu-button"]:not([data-size="lg"]) {
+    height: 2.25rem;
+  }
+  [data-sidebar="group-label"] {
+    height: 1.75rem;
+  }
+  [data-sidebar="group"] {
+    padding-block: 0.25rem;
+  }
+  [data-sidebar="header"] {
+    padding-top: 0.75rem;
+  }
+  [data-sidebar="footer"] {
+    padding-top: 0.5rem;
+  }
+}
+/* Sidebar collapse: icons never move, the frame narrows around them and the words fade.
+   Fade out fast with no delay; fade in a beat late so text lands once the frame has room. */
+[data-slot="sidebar-menu-button"] > span:last-child,
+[data-slot="sidebar-menu-button"][data-size="lg"] > :not(:first-child),
+[data-slot="sidebar-group-label"],
+[data-slot="sidebar-menu-badge"] {
+  transition: opacity 200ms var(--ease-out) 70ms;
+}
+[data-collapsible="icon"] [data-slot="sidebar-menu-button"] > span:last-child,
+[data-collapsible="icon"] [data-slot="sidebar-menu-button"][data-size="lg"] > :not(:first-child),
+[data-collapsible="icon"] [data-slot="sidebar-group-label"],
+[data-collapsible="icon"] [data-slot="sidebar-menu-badge"] {
+  opacity: 0;
+  transition-duration: 120ms;
+  transition-delay: 0ms;
+}
+
+/* slim scrollbars in the brand's neutral tones */
+html,
+[data-sidebar="content"] {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in oklch, var(--foreground) 22%, transparent) transparent;
+}
+[data-sidebar="content"] {
+  scrollbar-color: color-mix(in oklch, var(--sidebar-foreground) 25%, transparent) transparent;
 }
 
 @layer utilities {

@@ -1,18 +1,16 @@
 "use client";
-// Summary panel: headline figures for the range, a 12-month supply-vs-use chart and stock coverage per antigen.
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowDownRight, ArrowLeftRight, ArrowUpRight, BarChart3, CalendarRange, ChartArea, ChartColumn, ChartLine, Syringe, type LucideIcon } from "lucide-react";
+// Summary panel: headline figures for the range, a 12-month supply-vs-use chart and a stock coverage donut.
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { ArrowDownRight, ArrowLeftRight, ArrowUpRight, BarChart3, CalendarRange, ChartArea, ChartColumn, ChartLine, Package, Syringe, Trash2, Truck, type LucideIcon } from "lucide-react";
 import { Area, Bar, CartesianGrid, Cell, ComposedChart, Line, Pie, PieChart, ReferenceArea, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
-import { EmptyState } from "./common";
-import { Segmented } from "./dash-compare";
 import { useT } from "@/lib/i18n";
-import { antigens, items, locById, type Location } from "@/lib/model";
+import { antigens, type Location } from "@/lib/model";
 import { monthLabel, num } from "@/lib/format";
 import { addMonths, delta, monthsOf, previousRange } from "@/lib/range";
 import { flowTotal, onHand, type Metric, type Span } from "@/lib/dash";
 import { cn } from "@/lib/utils";
-import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
+import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart";
 
 const tickK = (v: number) => (v >= 1000 ? `${Math.round(v / 100) / 10}k` : String(v));
 
@@ -39,7 +37,7 @@ function useCountUp(target: number, ms = 800) {
 }
 
 /** change against the period before; `pts` shows percentage points instead of a relative % */
-function Delta({ value, inverse = false, pts = false }: { value: number | null; inverse?: boolean; pts?: boolean }) {
+function Delta({ value, inverse = false, pts = false, onDark = false }: { value: number | null; inverse?: boolean; pts?: boolean; onDark?: boolean }) {
   if (value === null) return null;
   const up = value > 0.05;
   const down = value < -0.05;
@@ -49,8 +47,8 @@ function Delta({ value, inverse = false, pts = false }: { value: number | null; 
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-semibold tabular",
-        good ? "bg-success-soft text-success" : bad ? "bg-destructive-soft text-destructive" : "bg-muted text-muted-foreground",
+        "inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full px-2 text-[11px] font-semibold tabular",
+        onDark ? "bg-white text-sidebar" : good ? "bg-success-soft text-success" : bad ? "bg-destructive-soft text-destructive" : "bg-muted text-muted-foreground",
       )}
     >
       {(up || down) && <Icon className="size-3" aria-hidden />}
@@ -61,51 +59,70 @@ function Delta({ value, inverse = false, pts = false }: { value: number | null; 
   );
 }
 
-/** smooth mini area chart, no axes */
-function Spark({ values, id }: { values: number[]; id: string }) {
-  if (values.length < 2) return null;
-  const max = Math.max(...values, 1);
-  const pts = values.map((v, i) => [(i / (values.length - 1)) * 100, 30 - (v / max) * 26] as const);
-  const line = pts.map(([x, y]) => `${x},${y}`).join(" ");
+/** 12-month trend as a thin line with a soft fill; a flat baseline when nothing moved */
+function Spark({ values, color }: { values: number[]; color: string }) {
+  const w = 96;
+  const h = 36;
+  const top = Math.max(...values, 0);
+  const pts = values.map((v, i) => [(i / Math.max(values.length - 1, 1)) * w, top > 0 ? h - 3 - (v / top) * (h - 6) : h - 3] as const);
+  const line = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
+  const id = `sp${useId().replace(/:/g, "")}`;
+  const [lx, ly] = pts[pts.length - 1] ?? [w, h - 3];
   return (
-    <svg viewBox="0 0 100 32" preserveAspectRatio="none" className="h-6 w-full" aria-hidden>
+    <svg viewBox={`0 0 ${w} ${h}`} className="h-9 w-24 shrink-0 overflow-visible" aria-hidden>
       <defs>
-        <linearGradient id={`sp-${id}`} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="currentColor" stopOpacity={0.22} />
-          <stop offset="100%" stopColor="currentColor" stopOpacity={0} />
+        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={color} stopOpacity={top > 0 ? 0.28 : 0} />
+          <stop offset="100%" stopColor={color} stopOpacity={0} />
         </linearGradient>
       </defs>
-      <polygon points={`0,32 ${line} 100,32`} fill={`url(#sp-${id})`} />
-      <polyline points={line} fill="none" stroke="currentColor" strokeWidth={1.75} vectorEffect="non-scaling-stroke" strokeLinejoin="round" strokeLinecap="round" />
+      <path d={`${line} L${w},${h} L0,${h} Z`} fill={`url(#${id})`} />
+      <path d={line} fill="none" stroke={color} strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" strokeOpacity={top > 0 ? 1 : 0.35} strokeDasharray={top > 0 ? undefined : "3 3"} />
+      {top > 0 && <circle cx={lx} cy={ly} r={2.5} fill={color} stroke="var(--card)" strokeWidth={1.5} />}
     </svg>
   );
 }
 
-function Kpi({ label, value, format = (n) => num(Math.round(n)), accent, change, inverse, pts, note, foot, spark, id }: {
-  label: string; value: number; format?: (n: number) => string; accent: string;
-  change?: number | null; inverse?: boolean; pts?: boolean; note?: ReactNode; foot?: ReactNode; spark?: number[]; id: string;
+/** one KPI card: title with a small icon, then the figure with its 12-month trend, then the change pill and its note */
+function Kpi({ label, value, format = (n) => num(Math.round(n)), icon: Icon, featured = false, change, inverse, pts, sub, spark, sparkColor = "var(--brand)" }: {
+  label: string; value: number; format?: (n: number) => string; icon: LucideIcon; featured?: boolean;
+  change?: number | null; inverse?: boolean; pts?: boolean; sub?: ReactNode; spark?: number[]; sparkColor?: string;
 }) {
   const shown = useCountUp(value);
-  const textTone = accent.split(" ").filter((c) => c.startsWith("text-") || c.startsWith("dark:text-")).join(" ");
-  const hasSub = note !== undefined || (change !== undefined && change !== null);
   return (
-    <div className="flex min-w-0 flex-col gap-2 p-3 sm:px-4 sm:py-3">
-      <p className="truncate text-xs font-medium tracking-wide text-muted-foreground uppercase">{label}</p>
-      <div className="flex flex-col gap-1.5">
-        <p className="text-[22px] leading-none font-semibold tracking-tight tabular">{format(shown)}</p>
-        {hasSub && (
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular">
-            {note}
-            {change !== undefined && <Delta value={change} inverse={inverse} pts={pts} />}
-          </div>
-        )}
-      </div>
-      {spark && (
-        <div className={cn("-mx-1 -mb-1", textTone)}>
-          <Spark values={spark} id={id} />
-        </div>
+    <div
+      className={cn(
+        "group flex min-w-0 flex-col justify-between gap-4 rounded-2xl border p-5 shadow-card transition-[border-color,box-shadow] duration-200",
+        featured
+          ? "border-transparent bg-[linear-gradient(135deg,var(--sidebar)_35%,color-mix(in_oklch,var(--sidebar),var(--brand)_40%))] text-sidebar-foreground dark:border-brand/25"
+          : "bg-card hover:border-foreground/15",
       )}
-      {foot && <div className="mt-auto text-xs text-muted-foreground">{foot}</div>}
+    >
+      <div className="flex items-center gap-2">
+        <span
+          className={cn(
+            "grid size-7 shrink-0 place-items-center rounded-lg",
+            featured ? "bg-sidebar-primary text-sidebar-primary-foreground" : "bg-muted text-foreground/80",
+          )}
+          aria-hidden
+        >
+          <Icon className="size-3.5" />
+        </span>
+        <p className={cn("truncate text-sm font-medium", featured ? "text-sidebar-foreground/85" : "text-foreground")}>{label}</p>
+      </div>
+      <div className="space-y-2.5">
+        <div className="flex items-end justify-between gap-3">
+          <p className="text-[28px] leading-none font-semibold tracking-tight tabular">{format(shown)}</p>
+          {spark && <Spark values={spark} color={sparkColor} />}
+        </div>
+        <div
+          title={typeof sub === "string" ? sub : undefined}
+          className={cn("flex h-5 min-w-0 items-center gap-1.5 text-xs whitespace-nowrap", featured ? "text-sidebar-foreground/75" : "text-muted-foreground")}
+        >
+          {change !== undefined && change !== null && <Delta value={change} inverse={inverse} pts={pts} onDark={featured} />}
+          {sub && <span className="truncate">{sub}</span>}
+        </div>
+      </div>
     </div>
   );
 }
@@ -127,9 +144,8 @@ const kinds: { k: Kind; icon: LucideIcon }[] = [
   { k: "area", icon: ChartArea },
 ];
 
-const toneBar: Record<Tone, string> = { out: "bg-destructive", low: "bg-warning", ok: "bg-success", over: "bg-chart-1" };
-/** one blue family, lightest slice first, like the reference pie */
-const shade = (i: number, n: number) => `color-mix(in oklch, #2563eb ${n > 1 ? 40 + (i / (n - 1)) * 60 : 100}%, #bfdbfe)`;
+/** coverage status colors: out, under a month, healthy, overstocked */
+const toneColor: Record<Tone, string> = { out: "var(--destructive)", low: "var(--warning)", ok: "var(--success)", over: "var(--chart-2)" };
 
 export function DashSummary({ root, stores, range }: { root: Location; stores: string[]; range: Span }) {
   const { t } = useT();
@@ -148,6 +164,7 @@ export function DashSummary({ root, stores, range }: { root: Location; stores: s
   const rateNow = rate(wastedNow, usedNow);
   const ratePrev = rate(wastedPrev, usedPrev);
   const totalOnHand = onHand(set);
+  const since = t("range.vsPrev", { n: String(Math.round((Date.parse(range.to) - Date.parse(range.from)) / 864e5) + 1) });
 
   // ---------- 12 months ending with the range's last month ----------
   const endM = range.to.slice(0, 7);
@@ -156,8 +173,6 @@ export function DashSummary({ root, stores, range }: { root: Location; stores: s
   const trend = months.map((m) => ({ period: m, received: perMonth("received", m), used: perMonth("used", m), wasted: perMonth("wasted", m) }));
   const shadeFrom = months.find((m) => inRange.has(m));
   const shadeTo = [...months].reverse().find((m) => inRange.has(m));
-  const spark6 = (k: "used" | "received") => trend.slice(-6).map((r) => r[k]);
-  const rateSpark = trend.slice(-6).map((r) => rate(r.wasted, r.used));
 
   // ---------- coverage: months of stock at the last 3 months' average use ----------
   const last3 = new Set(months.slice(-3));
@@ -170,31 +185,12 @@ export function DashSummary({ root, stores, range }: { root: Location; stores: s
       return { id: a.id, name: a.name, doses, months: mo, tone };
     })
     .sort((x, y) => (x.doses === 0 ? -1 : 0) - (y.doses === 0 ? -1 : 0) || (x.months ?? Infinity) - (y.months ?? Infinity) || x.doses - y.doses);
-  // every item in the store (vaccines, diluents, supplies) for the chart
-  const coverOf = (id: string, name: string): Cover => {
-    const doses = onHand(set, id);
-    const avg = flowTotal({ stores: set, rootId: root.id, metric: "used", itemId: id, months: last3 }) / 3;
-    const mo = avg > 0 ? doses / avg : null;
-    const tone: Tone = doses === 0 ? "out" : mo !== null && mo < 1 ? "low" : mo !== null && mo > 6 ? "over" : "ok";
-    return { id, name, doses, months: mo, tone };
-  };
-  const stock = items.map((i) => coverOf(i.id, i.name)).sort((x, y) => y.doses - x.doses);
   const monthsLabel = (c: Cover) =>
     c.tone === "out" ? t("dash.cover.out") : c.months === null ? "—" : t("dash.coverMonths", { n: c.months >= 10 ? String(Math.round(c.months)) : c.months.toFixed(1) });
   const stockConfig: ChartConfig = { doses: { label: t("kpi.onHand") } };
-  const pie = stock.filter((c) => c.doses > 0);
-  // stock-outs per store: doses to send to cover one month at the last 3 months' average use
-  const gaps = stores
-    .filter((sid) => locById(sid).active)
-    .flatMap((sid) => {
-      const one = new Set([sid]);
-      return antigens
-        .filter((a) => onHand(one, a.id) === 0)
-        .map((a) => Math.ceil(flowTotal({ stores: one, rootId: root.id, metric: "used", itemId: a.id, months: last3 }) / 3));
-    });
-  const refillDoses = gaps.reduce((s, n) => s + n, 0);
   const mix: Record<Tone, number> = { out: 0, low: 0, ok: 0, over: 0 };
   covers.forEach((c) => mix[c.tone]++);
+  const toneSlices = (["out", "low", "ok", "over"] as const).filter((k) => mix[k] > 0).map((k) => ({ tone: k, n: mix[k], label: t(`dash.cover.${k}`) }));
 
   // ---------- chart switcher: what to compare, which metric, which chart ----------
   const [view, setView] = useState<View>("flow");
@@ -247,63 +243,84 @@ export function DashSummary({ root, stores, range }: { root: Location; stores: s
     return <Bar key={s.key} dataKey={s.key} fill={`url(#fl-${s.key})`} radius={[5, 5, 0, 0]} maxBarSize={series.length > 3 ? 12 : 22} animationDuration={dur} />;
   };
 
+  // ---------- what the chart says: patterns, never the KPI totals again ----------
+  const sumOf = (key: string) => data.reduce((acc, r) => acc + Number(r[key] ?? 0), 0);
+  const peakOf = (key: string) => {
+    const top = data.reduce<Record<string, number | string> | null>((best, r) => (Number(r[key] ?? 0) > Number(best?.[key] ?? 0) ? r : best), null);
+    return top ? monthLabel(String(top.period)) : "—";
+  };
+  const pct = (v: number | null) => (v === null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(0)}%`);
+  const lead = series.length ? series.reduce((best, s) => (sumOf(s.key) > sumOf(best.key) ? s : best), series[0]) : null;
+  const insights: { label: string; value: string }[] = !hasData
+    ? []
+    : view === "flow"
+      ? [
+          { label: t("dash.ins.avg"), value: num(Math.round(sumOf("used") / months.length)) },
+          { label: t("dash.ins.peak"), value: peakOf(sumOf("used") > 0 ? "used" : "received") },
+          { label: t("dash.ins.useRate"), value: sumOf("received") > 0 ? `${Math.round((sumOf("used") / sumOf("received")) * 100)}%` : "—" },
+        ]
+      : view === "yoy"
+        ? [
+            { label: t("dash.ins.avg"), value: num(Math.round(sumOf("now") / months.length)) },
+            { label: t("dash.ins.peak"), value: peakOf("now") },
+            { label: t("dash.ins.vsYear"), value: pct(delta(sumOf("now"), sumOf("before"))) },
+          ]
+        : [
+            { label: t("dash.ins.top"), value: lead?.label ?? "—" },
+            { label: t("dash.ins.peak"), value: lead ? peakOf(lead.key) : "—" },
+            { label: t("dash.ins.avg"), value: num(Math.round(series.reduce((acc, s) => acc + sumOf(s.key), 0) / months.length)) },
+          ];
+  const stocked = covers.filter((c) => c.doses > 0).length;
+
   return (
     <>
-      {/* KPI strip */}
-      <div
-        key={`${range.from}-${range.to}`}
-        className="grid grid-cols-2 gap-2 animate-in fade-in duration-300 sm:grid-cols-3 lg:grid-cols-5 [&>*]:rounded-xl [&>*]:border [&>*]:bg-card [&>*]:shadow-card"
-      >
+      {/* KPI cards */}
+      <div key={`${range.from}-${range.to}`} className="grid grid-cols-2 gap-4 animate-in fade-in duration-300 xl:grid-cols-4">
         <Kpi
-          id="onhand"
           label={t("kpi.onHand")}
           value={totalOnHand}
-         
-          accent="bg-violet-500/10 text-violet-600 dark:text-violet-400"
-          foot={
-            <div className="space-y-1.5">
-              <div className="flex h-1.5 gap-px overflow-hidden rounded-full bg-muted">
-                {(["ok", "over", "low", "out"] as const).map((k) => (
-                  <span key={k} className={cn("h-full transition-all", toneBar[k])} style={{ width: `${(mix[k] / Math.max(covers.length, 1)) * 100}%` }} />
-                ))}
-              </div>
-              <p>
-                {(["ok", "over", "low", "out"] as const)
-                  .filter((k) => mix[k] > 0)
-                  .map((k) => `${mix[k]} ${t(`dash.cover.${k}`).toLowerCase()}`)
-                  .join(" · ")}
-              </p>
-            </div>
-          }
+          icon={Package}
+          featured
+          sub={(["ok", "over", "low", "out"] as const)
+            .filter((k) => mix[k] > 0)
+            .map((k) => `${mix[k]} ${t(`dash.cover.${k}`).toLowerCase()}`)
+            .join(" · ")}
         />
+        <Kpi label={t("dash.used")} value={usedNow} change={delta(usedNow, usedPrev)} sub={since} icon={Syringe} spark={trend.map((r) => r.used)} sparkColor="var(--chart-1)" />
+        <Kpi label={t("dash.received")} value={recNow} change={delta(recNow, flow("received", prev))} sub={since} icon={Truck} spark={trend.map((r) => r.received)} sparkColor="var(--chart-2)" />
         <Kpi
-          id="refill"
-          label={t("kpi.refillDoses")}
-          value={refillDoses}
-          accent="bg-destructive/10 text-destructive"
-        />
-        <Kpi id="used" label={t("dash.used")} value={usedNow} change={delta(usedNow, usedPrev)} accent="bg-primary/10 text-primary" spark={spark6("used")} />
-        <Kpi id="rec" label={t("dash.received")} value={recNow} change={delta(recNow, flow("received", prev))} accent="bg-sky-500/10 text-sky-600 dark:text-sky-400" spark={spark6("received")} />
-        <Kpi
-          id="waste"
           label={t("dash.wasteRate")}
           value={wastedNow}
-          note={<span className="font-medium">{rateNow.toFixed(1)}%</span>}
           change={usedPrev + wastedPrev > 0 ? rateNow - ratePrev : null}
           inverse
           pts
-         
-          accent="bg-amber-500/10 text-amber-600 dark:text-amber-400"
-          spark={rateSpark}
+          sub={`${rateNow.toFixed(1)}%${usedPrev + wastedPrev > 0 ? ` · ${since}` : ""}`}
+          icon={Trash2}
+          spark={trend.map((r) => r.wasted)}
+          sparkColor="var(--chart-5)"
         />
       </div>
 
       {/* supply vs use, and coverage */}
-      <div className="grid gap-3 lg:grid-cols-3">
-        <div className="min-w-0 rounded-xl border bg-card p-4 shadow-card sm:p-5 lg:col-span-2">
-          <h3 className="mb-3 text-sm font-semibold">{t(`dash.view.${view}`)}</h3>
-          {/* controls: what to compare · metric · chart type */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className="flex min-w-0 flex-col rounded-2xl border bg-card p-4 shadow-card sm:p-5 lg:col-span-2">
+          {/* header: title and note, chart type on the right */}
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="text-base font-semibold tracking-tight">{t(`dash.view.${view}`)}</h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">{t(`dash.view.${view}Sub`, { metric: t(`metric.${metric}`) })}</p>
+            </div>
+            <Segmented
+              value={kind}
+              onChange={setKind}
+              iconOnly
+              label={t("dash.chartType")}
+              options={kinds.map(({ k, icon }) => ({ id: k, label: t(`dash.chart.${k}`), icon }))}
+            />
+          </div>
+
+          {/* controls: what to compare · metric */}
+          <div className="mt-4 flex flex-wrap items-center gap-2">
             <Segmented
               value={view}
               onChange={setView}
@@ -314,24 +331,16 @@ export function DashSummary({ root, stores, range }: { root: Location; stores: s
                 { id: "yoy", label: t("dash.view.yoy"), icon: CalendarRange },
               ]}
             />
-            <div className="flex flex-wrap items-center gap-2">
-              {view !== "flow" && (
-                <Segmented
-                  value={metric}
-                  onChange={setMetric}
-                  options={(["used", "received", "wasted"] as const).map((m) => ({ id: m, label: t(`metric.${m}`) }))}
-                />
-              )}
+            {view !== "flow" && (
               <Segmented
-                value={kind}
-                onChange={setKind}
-                iconOnly
-                label={t("dash.chartType")}
-                options={kinds.map(({ k, icon }) => ({ id: k, label: t(`dash.chart.${k}`), icon }))}
+                value={metric}
+                onChange={setMetric}
+                options={(["used", "received", "wasted"] as const).map((m) => ({ id: m, label: t(`metric.${m}`) }))}
               />
-            </div>
+            )}
           </div>
-          {view === "antigens" && (
+
+          {view === "antigens" ? (
             <div className="mt-3 flex flex-wrap items-center gap-1.5">
               <span className="mr-1 text-xs text-muted-foreground">{t("dash.pickAntigens")}</span>
               {antigens.map((a, i) => {
@@ -353,112 +362,194 @@ export function DashSummary({ root, stores, range }: { root: Location; stores: s
                 );
               })}
             </div>
-          )}
-          {view === "antigens" && series.length === 0 ? (
-            <EmptyState className="mt-4 rounded-lg border border-dashed" title={t("dash.pickNone")} />
-          ) : hasData ? (
-            <div className="dot-grid mt-4 rounded-lg">
-            <ChartContainer key={`${view}-${kind}`} config={config} className="aspect-auto h-[280px] w-full">
-              <ComposedChart data={data} barGap={2} margin={{ left: -4, right: 12, top: 12 }}>
-                <defs>
-                  {series.map((s) => (
-                    <linearGradient key={s.key} id={`fl-${s.key}`} x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor={`var(--color-${s.key})`} stopOpacity={kind === "area" ? 0.35 : 1} />
-                      <stop offset="100%" stopColor={`var(--color-${s.key})`} stopOpacity={kind === "area" ? 0 : 0.55} />
-                    </linearGradient>
-                  ))}
-                </defs>
-                <CartesianGrid vertical={false} strokeDasharray="3 3" />
-                {shadeFrom && shadeTo && (
-                  <ReferenceArea x1={shadeFrom} x2={shadeTo} fill="var(--primary)" fillOpacity={0.07} stroke="var(--primary)" strokeOpacity={0.3} strokeDasharray="3 3" ifOverflow="extendDomain" />
-                )}
-                <XAxis dataKey="period" tickLine={false} axisLine={false} tickMargin={10} tickFormatter={(p: string) => monthLabel(p).slice(0, 3)} />
-                <YAxis tickLine={false} axisLine={false} width={44} tickFormatter={tickK} />
-                <ChartTooltip
-                  cursor={{ fill: "var(--muted)", opacity: 0.5 }}
-                  content={<ChartTooltipContent indicator="dot" labelFormatter={(_, p) => monthLabel(String(p?.[0]?.payload?.period ?? ""))} />}
-                />
-                <ChartLegend content={<ChartLegendContent />} />
-                {series.map(mark)}
-              </ComposedChart>
-            </ChartContainer>
-            </div>
           ) : (
-            <EmptyState
-              className="mt-4 rounded-lg border border-dashed"
-              icon={BarChart3}
-              title={t("dash.noTrendRange")}
-              action={
-                view !== "flow" && metric !== "received" ? (
-                  <Button size="sm" variant="outline" onClick={() => setMetric("received")}>
-                    {t("metric.received")}
-                  </Button>
-                ) : undefined
-              }
-            />
+            /* series key; the totals live in the KPI cards above */
+            <ul className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+              {series.map((s) => (
+                <li key={s.key} className="inline-flex items-center gap-1.5">
+                  <span className="size-2 rounded-full" style={{ background: s.color }} aria-hidden />
+                  {s.label}
+                </li>
+              ))}
+              {shadeFrom && (
+                <li className="inline-flex items-center gap-1.5">
+                  <span className="size-2.5 rounded-[3px] border border-dashed border-primary/50 bg-primary/10" aria-hidden />
+                  {t("dash.ins.range")}
+                </li>
+              )}
+            </ul>
+          )}
+
+          {/* the chart always shows its axes; with nothing to draw a note sits on top */}
+          <div className="relative mt-4 flex-1">
+            <div className="dot-grid rounded-lg">
+              <ChartContainer key={`${view}-${kind}`} config={config} className="aspect-auto h-[280px] w-full">
+                <ComposedChart data={data} barGap={2} margin={{ left: -4, right: 12, top: 12 }}>
+                  <defs>
+                    {series.map((s) => (
+                      <linearGradient key={s.key} id={`fl-${s.key}`} x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor={`var(--color-${s.key})`} stopOpacity={kind === "area" ? 0.35 : 1} />
+                        <stop offset="100%" stopColor={`var(--color-${s.key})`} stopOpacity={kind === "area" ? 0 : 0.55} />
+                      </linearGradient>
+                    ))}
+                  </defs>
+                  <CartesianGrid vertical={false} strokeDasharray="3 3" />
+                  {shadeFrom && shadeTo && (
+                    <ReferenceArea x1={shadeFrom} x2={shadeTo} fill="var(--primary)" fillOpacity={0.07} stroke="var(--primary)" strokeOpacity={0.3} strokeDasharray="3 3" ifOverflow="extendDomain" />
+                  )}
+                  <XAxis dataKey="period" tickLine={false} axisLine={false} tickMargin={10} tickFormatter={(p: string) => monthLabel(p).slice(0, 3)} />
+                  <YAxis tickLine={false} axisLine={false} width={44} tickFormatter={tickK} domain={hasData ? [0, "auto"] : [0, 1000]} />
+                  {hasData && (
+                    <ChartTooltip
+                      cursor={{ fill: "var(--muted)", opacity: 0.5 }}
+                      content={<ChartTooltipContent indicator="dot" labelFormatter={(_, p) => monthLabel(String(p?.[0]?.payload?.period ?? ""))} />}
+                    />
+                  )}
+                  {series.map(mark)}
+                </ComposedChart>
+              </ChartContainer>
+            </div>
+            {!hasData && (
+              <div className="absolute inset-0 grid place-items-center pb-8">
+                <div className="flex flex-col items-center gap-2 rounded-xl border bg-card/95 px-5 py-4 text-center shadow-card backdrop-blur-sm">
+                  <span className="grid size-9 place-items-center rounded-lg bg-brand-soft text-brand" aria-hidden>
+                    <BarChart3 className="size-4" />
+                  </span>
+                  <p className="text-sm font-medium">{view === "antigens" && series.length === 0 ? t("dash.pickNone") : t("dash.noTrendRange")}</p>
+                  {view !== "flow" && metric !== "received" && series.length > 0 && (
+                    <Button size="sm" variant="outline" onClick={() => setMetric("received")}>
+                      {t("metric.received")}
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* three readings of the chart */}
+          {insights.length > 0 && (
+            <dl className="mt-4 grid grid-cols-3 divide-x border-t pt-4">
+              {insights.map((i) => (
+                <div key={i.label} className="min-w-0 px-3 first:pl-0 last:pr-0">
+                  <dt className="truncate text-xs text-muted-foreground">{i.label}</dt>
+                  <dd className="mt-1 truncate text-sm font-semibold tabular">{i.value}</dd>
+                </div>
+              ))}
+            </dl>
           )}
         </div>
 
-        <div className="flex min-w-0 flex-col rounded-xl border bg-card p-4 shadow-card sm:p-5">
-          <h3 className="mb-3 text-sm font-semibold">{t("dash.coverTitle")}</h3>
-          <div className="flex-1">
-            {pie.length ? (
-              <ChartContainer config={stockConfig} className="mx-auto aspect-auto h-[240px] w-full [&_.recharts-surface]:overflow-visible">
-                <PieChart margin={{ top: 8, right: 8, bottom: 8, left: 8 }}>
-                  <ChartTooltip
-                    content={
-                      <ChartTooltipContent
-                        hideIndicator
-                        labelFormatter={(_, p) => String(p?.[0]?.payload?.name ?? "")}
-                        formatter={(_, __, item) => {
-                          const c = item.payload as Cover;
-                          return (
-                            <span className="tabular">
-                              {num(c.doses)} · {monthsLabel(c)}
-                            </span>
-                          );
-                        }}
-                      />
-                    }
-                  />
-                  <Pie
-                    data={pie}
-                    dataKey="doses"
-                    nameKey="name"
-                    outerRadius="78%"
-                    stroke="var(--card)"
-                    strokeWidth={0}
-                    labelLine={false}
-                    animationDuration={600}
-                    label={({ x, y, cx, value }) => (
-                      <text x={x} y={y} textAnchor={x > cx ? "start" : "end"} dominantBaseline="central" className="fill-foreground text-xs tabular">
-                        {num(Number(value))}
-                      </text>
-                    )}
-                  >
-                    {pie.map((c, i) => (
-                      <Cell key={c.id} fill={shade(i, pie.length)} />
-                    ))}
-                  </Pie>
-                </PieChart>
-              </ChartContainer>
-            ) : (
-              <p className="grid h-[200px] place-items-center text-sm text-muted-foreground">—</p>
-            )}
+        {/* coverage: how many antigens are stocked, the status spread, then the antigens running lowest */}
+        <div className="flex min-w-0 flex-col rounded-2xl border bg-card p-4 shadow-card sm:p-5">
+          <h3 className="text-base font-semibold tracking-tight">{t("dash.coverTitle")}</h3>
+          <p className="mt-0.5 text-xs text-muted-foreground">{t("dash.coverSub")}</p>
+
+          <div className="relative mt-4">
+            <ChartContainer config={stockConfig} className="mx-auto aspect-square h-[180px]">
+              <PieChart>
+                <ChartTooltip
+                  content={
+                    <ChartTooltipContent
+                      hideIndicator
+                      labelFormatter={(_, p) => String(p?.[0]?.payload?.label ?? "")}
+                      formatter={(v) => <span className="tabular">{num(Number(v))}</span>}
+                    />
+                  }
+                />
+                <Pie
+                  data={toneSlices}
+                  dataKey="n"
+                  nameKey="label"
+                  innerRadius="72%"
+                  outerRadius="100%"
+                  paddingAngle={toneSlices.length > 1 ? 3 : 0}
+                  cornerRadius={4}
+                  stroke="none"
+                  startAngle={90}
+                  endAngle={-270}
+                  animationDuration={600}
+                >
+                  {toneSlices.map((s) => (
+                    <Cell key={s.tone} fill={toneColor[s.tone]} />
+                  ))}
+                </Pie>
+              </PieChart>
+            </ChartContainer>
+            <div className="pointer-events-none absolute inset-0 grid place-items-center">
+              <div className="text-center">
+                <p className="text-2xl leading-none font-semibold tracking-tight tabular">
+                  {stocked}
+                  <span className="text-base font-medium text-muted-foreground">/{covers.length}</span>
+                </p>
+                <p className="mt-1 text-[11px] text-muted-foreground">{t("dash.coverStocked")}</p>
+              </div>
+            </div>
           </div>
-          <div className="mt-3 flex flex-wrap gap-x-3 gap-y-1 border-t pt-3 text-[11px] text-muted-foreground">
-            {pie.map((c, i) => (
-              <span key={c.id} className="inline-flex items-center gap-1.5">
-                <span className="size-2 rounded-full" style={{ background: shade(i, pie.length) }} aria-hidden />
-                {c.name}
-              </span>
+
+          {/* status key with counts */}
+          <ul className="mt-4 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs lg:grid-cols-1 xl:grid-cols-2">
+            {(["out", "low", "ok", "over"] as const).map((k) => (
+              <li key={k} className={cn("flex items-center justify-between gap-2", mix[k] === 0 && "opacity-45")}>
+                <span className="inline-flex min-w-0 items-center gap-1.5 text-muted-foreground">
+                  <span className="size-2 shrink-0 rounded-full" style={{ background: toneColor[k] }} aria-hidden />
+                  <span className="truncate">{t(`dash.cover.${k}`)}</span>
+                </span>
+                <span className="font-semibold tabular">{mix[k]}</span>
+              </li>
             ))}
+          </ul>
+
+          {/* antigens with the least stock left */}
+          <div className="mt-4 border-t pt-3">
+            <p className="mb-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{t("dash.coverWorst")}</p>
+            <ul className="space-y-2.5">
+              {covers.slice(0, 5).map((c) => (
+                <li key={c.id} className="text-xs">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="truncate font-medium">{c.name}</span>
+                    <span className="shrink-0 text-muted-foreground tabular">{monthsLabel(c)}</span>
+                  </div>
+                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-muted">
+                    <div
+                      className="h-full rounded-full transition-[width] duration-500"
+                      style={{ width: `${c.tone === "out" ? 0 : c.months === null ? 100 : Math.max(4, Math.min(100, (c.months / 6) * 100))}%`, background: toneColor[c.tone] }}
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
           </div>
-          <p className="mt-2 text-center text-xs text-muted-foreground">
-            <span className="font-semibold text-foreground tabular">{num(pie.reduce((s, c) => s + c.doses, 0))}</span> {t("kpi.onHand").toLowerCase()}
-          </p>
         </div>
       </div>
     </>
+  );
+}
+
+/** pill switch; `iconOnly` keeps the label for screen readers and the hover title */
+export function Segmented<T extends string>({ value, onChange, options, iconOnly = false, label: groupLabel }: {
+  value: T; onChange: (v: T) => void; options: { id: T; label: string; icon?: LucideIcon; disabled?: boolean }[]; iconOnly?: boolean; label?: string;
+}) {
+  return (
+    <div className="flex items-center rounded-lg border bg-muted/40 p-0.5" role="group" aria-label={groupLabel}>
+      {options.map(({ id, label, icon: I, disabled }) => (
+        <button
+          key={id}
+          type="button"
+          disabled={disabled}
+          aria-pressed={value === id}
+          aria-label={iconOnly ? label : undefined}
+          title={iconOnly ? label : undefined}
+          onClick={() => onChange(id)}
+          className={cn(
+            "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs whitespace-nowrap text-muted-foreground transition-all hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
+            iconOnly && "px-2",
+            value === id && "bg-background font-medium text-foreground shadow-xs",
+          )}
+        >
+          {I && <I className="size-3.5" aria-hidden />}
+          {!iconOnly && label}
+        </button>
+      ))}
+    </div>
   );
 }

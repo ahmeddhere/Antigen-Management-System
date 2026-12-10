@@ -8,7 +8,7 @@ import { errText } from "@/lib/errors";
 import { useSession } from "@/lib/session";
 import { useT } from "@/lib/i18n";
 import { inTransit, lotsOf, type Lot } from "@/lib/data";
-import { childrenOf, daysUntil, descendantsOf, dosesOf, itemById, items, knownItemId, locById, placeKind, type ItemType, type Location } from "@/lib/model";
+import { childrenOf, daysUntil, descendantsOf, dosesOf, itemById, items, knownItemId, locById, placeKind, type Location } from "@/lib/model";
 import { date, num } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -19,9 +19,10 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+
 import { EmptyState, FieldError, PageHeader, Qty, Stat, StatusBadge, VialDoseInput, type Tone } from "./common";
 import { VVM, vvmStage } from "./vvm";
+import { ActionsHead, FilterMenu, Paged, RowAction, RowActions, optionsOf, useFilters, type FilterGroup } from "./data-table";
 
 export default function StockScreen() {
   const { location } = useSession();
@@ -66,67 +67,69 @@ function Lots({ storeId }: { storeId: string }) {
   // wastage is recorded at the user's own store only (rpc_wastage)
   const canWaste = can("wastage.create") && location?.id === storeId;
   const [waste, setWaste] = useState<Lot | null>(null);
-  const [type, setType] = useState<ItemType | "ALL">("ALL");
   const [q, setQ] = useState("");
+  const { filters, setFilters, pass } = useFilters();
   const all = useMemo(() => lotsOf(storeId), [storeId]);
-  const lots = useMemo(
-    () =>
-      all.filter((l) => {
-        const it = itemById(l.itemId);
-        return (type === "ALL" || it.type === type) && `${it.name} ${l.lot}`.toLowerCase().includes(q.toLowerCase());
-      }),
-    [all, type, q],
-  );
+  const statusOf = (l: Lot) => lotStatus(l, all).key;
+  const lots = all.filter((l) => {
+    const it = itemById(l.itemId);
+    return pass("type", it.type) && pass("item", it.id) && pass("status", statusOf(l)) && `${it.name} ${l.lot}`.toLowerCase().includes(q.toLowerCase());
+  });
+  const groups: FilterGroup[] = [
+    { id: "type", label: t("filter.type"), options: optionsOf(all, (l) => itemById(l.itemId).type, (v) => t(`type.${v}`), ["ANTIGEN", "DILUENT", "ACCESSORY"]) },
+    { id: "status", label: t("filter.status"), options: optionsOf(all, statusOf, (v) => t(v), ["stock.useFirst", "stock.expiring", "stock.inDate", "stock.doNotUse"]) },
+    { id: "item", label: t("filter.item"), options: optionsOf(all, (l) => l.itemId, (v) => itemById(v).name) },
+  ];
 
   return (
     <Card className="gap-0 py-0 shadow-none">
-      <div className="flex flex-col gap-3 border-b p-4 sm:flex-row sm:items-center">
-        <ToggleGroup type="single" variant="outline" size="sm" value={type} onValueChange={(v) => v && setType(v as ItemType | "ALL")} className="flex-wrap">
-          {(["ALL", "ANTIGEN", "DILUENT", "ACCESSORY"] as const).map((ty) => (
-            <ToggleGroupItem key={ty} value={ty} className="px-3">{t(`type.${ty}`)}</ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-        <div className="relative sm:ml-auto sm:w-64">
+      <div className="flex items-center gap-2 border-b p-4">
+        <div className="relative min-w-0 flex-1 sm:w-64 sm:flex-none">
           <Search className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("stock.search")} aria-label={t("stock.search")} className="h-8 pl-8" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("stock.search")} aria-label={t("stock.search")} className="h-9 pl-8" />
         </div>
+        <FilterMenu groups={groups} value={filters} onChange={setFilters} />
       </div>
-      {lots.length === 0 ? (
+      {all.length === 0 ? (
         <EmptyState icon={PackageSearch} title={t("stock.emptyTitle")} description={t("stock.emptySub")} />
+      ) : lots.length === 0 ? (
+        <EmptyState icon={Search} title={t("table.noMatch")} />
       ) : (
+        <Paged rows={lots}>{(page) => (
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="pl-3 sm:pl-4">{t("col.item")}</TableHead>
+              <TableHead>{t("col.item")}</TableHead>
               <TableHead className="hidden sm:table-cell">{t("col.lot")}</TableHead>
               <TableHead>{t("col.expiry")}</TableHead>
-              <TableHead className="text-right">{t("col.onHand")}</TableHead>
-              <TableHead className={cn("hidden text-right sm:table-cell", !canWaste && "pr-4")}>{t("col.status")}</TableHead>
-              {canWaste && <TableHead className="w-0 pr-4"><span className="sr-only">{t("col.actions")}</span></TableHead>}
+              <TableHead>{t("col.onHand")}</TableHead>
+              <TableHead className="hidden sm:table-cell">{t("col.status")}</TableHead>
+              {/* wastage is the only row action, and only at the user's own store */}
+              {canWaste && <ActionsHead />}
             </TableRow>
           </TableHeader>
           <TableBody>
-            {lots.map((l) => {
+            {page.map((l) => {
               const stage = vvmStage(daysUntil(l.expiry));
               const st = lotStatus(l, all);
               return (
                 <TableRow key={l.batchId} className={cn(stage === 4 && "bg-destructive-soft/50 hover:bg-destructive-soft/70")}>
-                  <TableCell className="pl-3 font-medium sm:pl-4">
+                  <TableCell className="font-medium">
                     {itemById(l.itemId).name}
                     <span className="block font-mono text-xs font-normal text-muted-foreground sm:hidden">{l.lot}</span>
                     <StatusBadge tone={st.tone} className="mt-1 px-1.5 sm:hidden">{t(st.key)}</StatusBadge>
                   </TableCell>
                   <TableCell className="hidden font-mono text-xs text-muted-foreground sm:table-cell">{l.lot}</TableCell>
                   <TableCell><VVM expiry={l.expiry} /></TableCell>
-                  <TableCell className="text-right"><Qty itemId={l.itemId} doses={l.doses} /></TableCell>
-                  <TableCell className={cn("hidden text-right sm:table-cell", !canWaste && "pr-4")}>
+                  <TableCell><Qty itemId={l.itemId} doses={l.doses} /></TableCell>
+                  <TableCell className="hidden sm:table-cell">
                     <StatusBadge tone={st.tone}>{t(st.key)}</StatusBadge>
                   </TableCell>
                   {canWaste && (
-                    <TableCell className="pr-4">
-                      <Button variant="ghost" size="icon-sm" aria-label={t("waste.open")} title={t("waste.open")} onClick={() => setWaste(l)} className="text-muted-foreground hover:text-destructive">
-                        <Trash />
-                      </Button>
+                    <TableCell>
+                      <RowActions>
+                        <RowAction label={t("waste.open")} danger onClick={() => setWaste(l)}><Trash /></RowAction>
+                      </RowActions>
                     </TableCell>
                   )}
                 </TableRow>
@@ -134,6 +137,7 @@ function Lots({ storeId }: { storeId: string }) {
             })}
           </TableBody>
         </Table>
+        )}</Paged>
       )}
       {waste && <WastageDialog key={waste.batchId} lot={waste} onClose={() => setWaste(null)} />}
     </Card>
@@ -239,21 +243,22 @@ function WhereIsIt({ root, initialItem }: { root: Location; initialItem: string 
           </Select>
           <p className="text-sm text-muted-foreground">{t("where.hint")}</p>
         </div>
+        <Paged rows={rows} resetKey={itemId}>{(page) => (
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="pl-4">{t("col.place")}</TableHead>
-              <TableHead className="hidden text-right sm:table-cell">{t("col.ownStore")}</TableHead>
-              <TableHead className="pr-4 text-right">{t("col.totalBelow")}</TableHead>
+              <TableHead>{t("col.place")}</TableHead>
+              <TableHead className="hidden sm:table-cell">{t("col.ownStore")}</TableHead>
+              <TableHead>{t("col.totalBelow")}</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {rows.map(({ loc, depth }) => {
+            {page.map(({ loc, depth }) => {
               const kids = childrenOf(loc.id);
               const total = dosesOf(subtree(loc.id), itemId);
               return (
                 <TableRow key={loc.id} className={cn(!loc.active && "opacity-50")}>
-                  <TableCell className="pl-4">
+                  <TableCell>
                     <div className="flex items-center gap-1.5" style={{ paddingLeft: depth * 20 }}>
                       {kids.length ? (
                         <Button
@@ -272,8 +277,8 @@ function WhereIsIt({ root, initialItem }: { root: Location; initialItem: string 
                       {loc.ownership && <StatusBadge dot={false}>{placeKind(t, loc)}</StatusBadge>}
                     </div>
                   </TableCell>
-                  <TableCell className="hidden text-right text-muted-foreground sm:table-cell tabular">{num(dosesOf([loc.id], itemId))}</TableCell>
-                  <TableCell className="pr-4 text-right">
+                  <TableCell className="hidden text-muted-foreground sm:table-cell tabular">{num(dosesOf([loc.id], itemId))}</TableCell>
+                  <TableCell>
                     {total === 0 ? <StatusBadge tone="danger">{t("stock.out")}</StatusBadge> : <Qty itemId={itemId} doses={total} />}
                   </TableCell>
                 </TableRow>
@@ -281,6 +286,7 @@ function WhereIsIt({ root, initialItem }: { root: Location; initialItem: string 
             })}
           </TableBody>
         </Table>
+        )}</Paged>
       </Card>
 
       <div className="grid content-start gap-4">
@@ -307,7 +313,7 @@ function WhereIsIt({ root, initialItem }: { root: Location; initialItem: string 
             <ul className="divide-y">
               {transit.map(({ tr, l }, i) => (
                 <li key={i} className="flex items-center gap-3 px-6 py-3 text-sm">
-                  <Truck className="size-4 shrink-0 text-primary" aria-hidden />
+                  <Truck className="size-4 shrink-0 text-brand" aria-hidden />
                   <span className="min-w-0 flex-1">
                     <span className="block font-medium">{locById(tr.toId).name}</span>
                     <span className="text-xs text-muted-foreground">{tr.ref}</span>

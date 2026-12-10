@@ -1,6 +1,6 @@
 # Database Design v2 — Vaccine Management System (PostgreSQL · Supabase)
 
-> **v2 (2026-11-28): review kadib.** 27 table → **16 table**. Wax kasta oo la xisaabin karo (derived) table/column gooni ah looma sameeyo. Nuqulkii hore: [archive/DATABASE_v1.md](archive/DATABASE_v1.md).
+> **v2 (2026-11-28): review kadib.** 27 table → **16 table**. Wax kasta oo la xisaabin karo (derived) table/column gooni ah looma sameeyo.
 
 ---
 
