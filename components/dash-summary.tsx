@@ -1,10 +1,9 @@
 "use client";
 // Summary panel: headline figures for the range, a 12-month supply-vs-use chart and a stock coverage donut.
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowDownRight, ArrowLeftRight, ArrowUpRight, BarChart3, CalendarRange, ChartArea, ChartColumn, ChartLine, Package, Syringe, Trash2, Truck, type LucideIcon } from "lucide-react";
 import { Area, Bar, CartesianGrid, Cell, ComposedChart, Line, Pie, PieChart, ReferenceArea, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
-import { Segmented } from "./dash-compare";
 import { useT } from "@/lib/i18n";
 import { antigens, type Location } from "@/lib/model";
 import { monthLabel, num } from "@/lib/format";
@@ -67,7 +66,7 @@ function Spark({ values, color }: { values: number[]; color: string }) {
   const top = Math.max(...values, 0);
   const pts = values.map((v, i) => [(i / Math.max(values.length - 1, 1)) * w, top > 0 ? h - 3 - (v / top) * (h - 6) : h - 3] as const);
   const line = pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`).join(" ");
-  const id = useRef(`sp${Math.random().toString(36).slice(2, 8)}`).current;
+  const id = `sp${useId().replace(/:/g, "")}`;
   const [lx, ly] = pts[pts.length - 1] ?? [w, h - 3];
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="h-9 w-24 shrink-0 overflow-visible" aria-hidden>
@@ -523,5 +522,34 @@ export function DashSummary({ root, stores, range }: { root: Location; stores: s
         </div>
       </div>
     </>
+  );
+}
+
+/** pill switch; `iconOnly` keeps the label for screen readers and the hover title */
+export function Segmented<T extends string>({ value, onChange, options, iconOnly = false, label: groupLabel }: {
+  value: T; onChange: (v: T) => void; options: { id: T; label: string; icon?: LucideIcon; disabled?: boolean }[]; iconOnly?: boolean; label?: string;
+}) {
+  return (
+    <div className="flex items-center rounded-lg border bg-muted/40 p-0.5" role="group" aria-label={groupLabel}>
+      {options.map(({ id, label, icon: I, disabled }) => (
+        <button
+          key={id}
+          type="button"
+          disabled={disabled}
+          aria-pressed={value === id}
+          aria-label={iconOnly ? label : undefined}
+          title={iconOnly ? label : undefined}
+          onClick={() => onChange(id)}
+          className={cn(
+            "inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs whitespace-nowrap text-muted-foreground transition-all hover:text-foreground disabled:pointer-events-none disabled:opacity-40",
+            iconOnly && "px-2",
+            value === id && "bg-background font-medium text-foreground shadow-xs",
+          )}
+        >
+          {I && <I className="size-3.5" aria-hidden />}
+          {!iconOnly && label}
+        </button>
+      ))}
+    </div>
   );
 }

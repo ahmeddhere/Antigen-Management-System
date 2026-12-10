@@ -6,7 +6,6 @@ import { itemById } from "@/lib/model";
 import { num } from "@/lib/format";
 import { useT } from "@/lib/i18n";
 import { Badge } from "@/components/ui/badge";
-import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 
 /** The page name already shows in the top bar, so the title stays for screen readers only; action buttons keep their place. */
@@ -41,27 +40,6 @@ export function StatusBadge({ tone = "neutral", children, dot = true, className 
       {dot && <span data-slot="status-dot" className={cn("size-1.5 rounded-full", dotCls[tone])} aria-hidden />}
       {children}
     </Badge>
-  );
-}
-
-export function KpiCard({
-  label, value, hint, icon: Icon, tone = "neutral",
-}: { label: string; value: string; hint?: ReactNode; icon?: LucideIcon; tone?: Tone }) {
-  return (
-    <Card className="relative gap-0 overflow-hidden py-0 transition-shadow duration-200 hover:shadow-raised">
-      <CardContent className="p-4 sm:p-5">
-        <div className="flex items-start justify-between gap-2">
-          <p className="pt-0.5 text-[13px] font-medium text-muted-foreground">{label}</p>
-          {Icon && (
-            <span className={cn("grid size-9 shrink-0 place-items-center rounded-[10px] border", tone === "neutral" ? "border-transparent bg-muted text-muted-foreground" : toneCls[tone])}>
-              <Icon className="size-[18px]" aria-hidden />
-            </span>
-          )}
-        </div>
-        <p className="mt-3 text-[1.75rem] leading-none font-semibold tracking-[-0.02em] tabular">{value}</p>
-        {hint && <p className="mt-2.5 text-xs text-muted-foreground">{hint}</p>}
-      </CardContent>
-    </Card>
   );
 }
 

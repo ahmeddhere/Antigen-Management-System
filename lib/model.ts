@@ -190,7 +190,6 @@ export const TODAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Mogadi
 export const daysUntil = (iso: string) =>
   Math.round((Date.parse(iso) - Date.parse(TODAY)) / 86_400_000);
 
-export const stockOf = (storeId: string) => balances.filter((b) => b.storeId === storeId);
 export const dosesOf = (storeIds: string[], itemId: string) =>
   balances
     .filter((b) => storeIds.includes(b.storeId) && batchById(b.batchId).itemId === itemId)

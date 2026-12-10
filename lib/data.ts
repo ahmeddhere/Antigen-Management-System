@@ -41,7 +41,6 @@ export function nearestExpiry(storeIds: string[], itemId: string) {
 }
 
 export const incomingFor = (locId: string) => transfers.filter((t) => t.toId === locId && t.status === "DISPATCHED");
-export const outgoingFrom = (locId: string) => transfers.filter((t) => t.fromId === locId);
 export const transfersInScope = (scope: string[]) =>
   transfers.filter((t) => scope.includes(t.fromId) || scope.includes(t.toId));
 export const inTransit = (scope: string[]) => transfersInScope(scope).filter((t) => t.status === "DISPATCHED");
@@ -49,7 +48,6 @@ export const inTransit = (scope: string[]) => transfersInScope(scope).filter((t)
 export const requestsToApprove = (locId: string) =>
   requests.filter((r) => r.toId === locId && r.status === "PENDING");
 export const myRequests = (locId: string) => requests.filter((r) => r.fromId === locId);
-export const requestsInScope = (scope: string[]) => requests.filter((r) => scope.includes(r.fromId) || scope.includes(r.toId));
 
 export const discrepanciesInScope = (scope: string[]) =>
   discrepancies.filter((d) => scope.includes(d.fromId) || scope.includes(d.toId));

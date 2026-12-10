@@ -3,7 +3,6 @@ import { itemById } from "./model";
 const nf = new Intl.NumberFormat("en-US");
 export const num = (n: number) => nf.format(n);
 
-export const toVials = (itemId: string, doses: number) => doses / itemById(itemId).packSize;
 
 /** "1,000 doses" + "50 vials" pair for display */
 export function qty(itemId: string, doses: number) {
