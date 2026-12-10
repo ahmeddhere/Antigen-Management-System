@@ -22,10 +22,10 @@ export function PageHeader({ title, actions }: { title: string; description?: Re
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 const toneCls: Record<Tone, string> = {
   neutral: "border-border bg-muted text-muted-foreground",
-  info: "border-info/15 bg-info-soft text-info",
-  success: "border-success/15 bg-success-soft text-success",
-  warning: "border-warning/20 bg-warning-soft text-warning",
-  danger: "border-destructive/15 bg-destructive-soft text-destructive",
+  info: "border-transparent bg-info-soft text-info",
+  success: "border-transparent bg-success-soft text-success",
+  warning: "border-transparent bg-warning-soft text-warning",
+  danger: "border-transparent bg-destructive-soft text-destructive",
 };
 const dotCls: Record<Tone, string> = {
   neutral: "bg-muted-foreground",
@@ -37,8 +37,8 @@ const dotCls: Record<Tone, string> = {
 
 export function StatusBadge({ tone = "neutral", children, dot = true, className }: { tone?: Tone; children: ReactNode; dot?: boolean; className?: string }) {
   return (
-    <Badge variant="outline" className={cn("gap-1.5 rounded-full px-2 font-medium", toneCls[tone], className)}>
-      {dot && <span className={cn("size-1.5 rounded-full", dotCls[tone])} aria-hidden />}
+    <Badge variant="outline" data-slot="status-badge" className={cn("h-6 gap-1.5 rounded-[6px] px-2 font-semibold", toneCls[tone], className)}>
+      {dot && <span data-slot="status-dot" className={cn("size-1.5 rounded-full", dotCls[tone])} aria-hidden />}
       {children}
     </Badge>
   );
@@ -49,25 +49,24 @@ export function KpiCard({
 }: { label: string; value: string; hint?: ReactNode; icon?: LucideIcon; tone?: Tone }) {
   return (
     <Card className="relative gap-0 overflow-hidden py-0 transition-shadow duration-200 hover:shadow-raised">
-      <span aria-hidden className={cn("absolute inset-x-0 top-0 h-0.5", tone === "neutral" ? "bg-transparent" : dotCls[tone])} />
       <CardContent className="p-4 sm:p-5">
         <div className="flex items-start justify-between gap-2">
-          <p className="text-[13px] font-medium text-muted-foreground">{label}</p>
+          <p className="pt-0.5 text-[13px] font-medium text-muted-foreground">{label}</p>
           {Icon && (
-            <span className={cn("grid size-8 shrink-0 place-items-center rounded-lg border", tone === "neutral" ? "border-border bg-muted text-muted-foreground" : toneCls[tone])}>
-              <Icon className="size-4" aria-hidden />
+            <span className={cn("grid size-9 shrink-0 place-items-center rounded-[10px] border", tone === "neutral" ? "border-transparent bg-muted text-muted-foreground" : toneCls[tone])}>
+              <Icon className="size-[18px]" aria-hidden />
             </span>
           )}
         </div>
-        <p className="mt-3 text-[1.75rem] leading-none font-semibold tracking-tight tabular">{value}</p>
-        {hint && <p className="mt-2 text-xs text-muted-foreground">{hint}</p>}
+        <p className="mt-3 text-[1.75rem] leading-none font-semibold tracking-[-0.02em] tabular">{value}</p>
+        {hint && <p className="mt-2.5 text-xs text-muted-foreground">{hint}</p>}
       </CardContent>
     </Card>
   );
 }
 
 /** doses as the main figure, packs underneath */
-export function Qty({ itemId, doses, align = "end" }: { itemId: string; doses: number; align?: "start" | "end" }) {
+export function Qty({ itemId, doses, align = "start" }: { itemId: string; doses: number; align?: "start" | "end" }) {
   const { t } = useT();
   const it = itemById(itemId);
   const packs = doses / it.packSize;
@@ -86,8 +85,8 @@ export function EmptyState({ icon: Icon, title, description, action, className }
   return (
     <div className={cn("flex flex-col items-center px-6 py-12 text-center", className)}>
       {Icon && (
-        <span className="relative isolate mb-4 grid size-12 place-items-center rounded-2xl border bg-card text-muted-foreground shadow-card">
-          <span aria-hidden className="absolute -inset-3 -z-10 rounded-3xl bg-muted/60" />
+        <span className="relative isolate mb-4 grid size-12 place-items-center rounded-2xl bg-brand-soft text-brand">
+          <span aria-hidden className="absolute -inset-3 -z-10 rounded-3xl bg-brand-soft/40" />
           <Icon className="size-5" aria-hidden />
         </span>
       )}

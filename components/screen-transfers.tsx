@@ -25,11 +25,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { EmptyState, FieldError, PageHeader, StatusBadge, VialDoseInput, toCount, type Tone } from "./common";
+import { FilterMenu, Paged, optionsOf, useFilters, type FilterGroup } from "./data-table";
 import { VVM } from "./vvm";
 
 type Tab = "incoming" | "requests" | "send" | "distribution" | "receive" | "discrepancies" | "history";
@@ -120,11 +121,11 @@ function LinesTable({ tr }: { tr: Transfer }) {
     <Table>
       <TableHeader>
         <TableRow className="hover:bg-transparent">
-          <TableHead className="pl-6">{t("col.item")}</TableHead>
+          <TableHead>{t("col.item")}</TableHead>
           <TableHead>{t("col.lot")}</TableHead>
           <TableHead>{t("col.expiry")}</TableHead>
-          <TableHead className="text-right">{t("col.vials")}</TableHead>
-          <TableHead className="pr-6 text-right">{t("col.doses")}</TableHead>
+          <TableHead>{t("col.vials")}</TableHead>
+          <TableHead>{t("col.doses")}</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
@@ -133,11 +134,11 @@ function LinesTable({ tr }: { tr: Transfer }) {
           const b = batchById(l.batchId);
           return (
             <TableRow key={i}>
-              <TableCell className="pl-6 font-medium">{it.name}</TableCell>
+              <TableCell className="font-medium">{it.name}</TableCell>
               <TableCell className="font-mono text-xs text-muted-foreground">{b.lot}</TableCell>
               <TableCell><VVM expiry={b.expiry} /></TableCell>
-              <TableCell className="text-right">{num(l.vials)}</TableCell>
-              <TableCell className="pr-6 text-right text-muted-foreground">{num(l.vials * it.packSize)}</TableCell>
+              <TableCell>{num(l.vials)}</TableCell>
+              <TableCell className="text-muted-foreground">{num(l.vials * it.packSize)}</TableCell>
             </TableRow>
           );
         })}
@@ -232,9 +233,21 @@ function Requests() {
   const [decided, setDecided] = useState<Record<string, StockRequest["status"]>>({});
   const [review, setReview] = useState<StockRequest | null>(null);
   const [creating, setCreating] = useState(false);
+  const { filters, setFilters, pass } = useFilters();
   if (!location) return null;
   const toApprove = requestsToApprove(location.id).filter((r) => !decided[r.id]);
-  const mine = myRequests(location.id);
+  const mineAll = myRequests(location.id);
+  const mine = mineAll.filter((r) => pass("status", r.status) && pass("item", r.lines.map((l) => l.itemId)));
+  const mineGroups: FilterGroup[] = [
+    { id: "status", label: t("filter.status"), options: optionsOf(mineAll, (r) => r.status, (v) => t(`rq.status.${v}`), ["PENDING", "APPROVED", "PARTIALLY_APPROVED", "REJECTED", "DISPATCHED"]) },
+    {
+      id: "item",
+      label: t("filter.item"),
+      options: [...new Set(mineAll.flatMap((r) => r.lines.map((l) => l.itemId)))]
+        .map((id) => ({ value: id, label: itemById(id).name, n: mineAll.filter((r) => r.lines.some((l) => l.itemId === id)).length }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    },
+  ];
   const canAsk = can("request.create") && !!location.parentId;
 
   return (
@@ -271,37 +284,40 @@ function Requests() {
       <Card className="gap-0 pb-0">
         <CardHeader className="border-b pb-4">
           <CardTitle>{t("rq.mine")}</CardTitle>
-          {canAsk && (
-            <CardAction>
-              <Button size="sm" variant="outline" onClick={() => setCreating(true)}><Plus /> {t("rq.new")}</Button>
-            </CardAction>
-          )}
+          <CardAction className="flex items-center gap-2">
+            {mineAll.length > 0 && <FilterMenu groups={mineGroups} value={filters} onChange={setFilters} className="h-8" />}
+            {canAsk && <Button size="sm" variant="outline" className="rounded-full" onClick={() => setCreating(true)}><Plus /> {t("rq.new")}</Button>}
+          </CardAction>
         </CardHeader>
-        {mine.length === 0 ? (
+        {mineAll.length === 0 ? (
           <EmptyState icon={Inbox} title={t("rq.mineEmpty")} description={canAsk ? t("rq.mineEmptySub", { place: locById(location.parentId!).name }) : undefined} />
+        ) : mine.length === 0 ? (
+          <EmptyState icon={Search} title={t("table.noMatch")} />
         ) : (
+          <Paged rows={mine}>{(page) => (
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="pl-6">{t("col.ref")}</TableHead>
+                <TableHead>{t("col.ref")}</TableHead>
                 <TableHead>{t("col.items")}</TableHead>
                 <TableHead>{t("col.requested")}</TableHead>
-                <TableHead className="pr-6">{t("col.status")}</TableHead>
+                <TableHead>{t("col.status")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {mine.map((r) => (
+              {page.map((r) => (
                 <TableRow key={r.id}>
-                  <TableCell className="pl-6 font-mono text-xs">{r.ref}</TableCell>
+                  <TableCell className="font-mono text-xs">{r.ref}</TableCell>
                   <TableCell className="text-sm">
                     {r.lines.map((l) => `${itemById(l.itemId).name} ${l.approvedVials !== undefined && l.approvedVials !== l.vials ? `${l.approvedVials}/${l.vials}` : l.vials}`).join(", ")}
                   </TableCell>
                   <TableCell className="whitespace-nowrap text-muted-foreground">{dateTime(r.requestedAt)}</TableCell>
-                  <TableCell className="pr-6"><StatusBadge tone={reqTone[r.status]}>{t(`rq.status.${r.status}`)}</StatusBadge></TableCell>
+                  <TableCell><StatusBadge tone={reqTone[r.status]}>{t(`rq.status.${r.status}`)}</StatusBadge></TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
+          )}</Paged>
         )}
       </Card>
 
@@ -390,7 +406,7 @@ function ReviewDialog({ req, onClose, onDecide }: { req: StockRequest; onClose: 
                     {fixed[id] !== undefined && (
                       <button
                         type="button"
-                        className="ml-1.5 text-primary hover:underline"
+                        className="ml-1.5 text-brand hover:underline"
                         onClick={() => setFixed((x) => {
                           const n = { ...x };
                           delete n[id];
@@ -619,7 +635,7 @@ function FollowLabel({ name, from, changed, onReset }: { name: string; from: str
       <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
         <span className="truncate">{t("follow.with", { items: from })}</span>
         {changed && (
-          <button type="button" onClick={onReset} className="shrink-0 text-primary underline-offset-2 hover:underline" title={t("follow.reset")}>
+          <button type="button" onClick={onReset} className="shrink-0 text-brand underline-offset-2 hover:underline" title={t("follow.reset")}>
             {t("follow.changed")} · ↺
           </button>
         )}
@@ -1003,7 +1019,7 @@ function Distribution() {
                             onChange={(v) => setFix(p.id, f.id, v)}
                           />
                           {changed && (
-                            <button type="button" className="mt-0.5 block w-full text-right text-[11px] text-primary hover:underline" onClick={() => setFix(p.id, f.id, undefined)}>
+                            <button type="button" className="mt-0.5 block w-full text-right text-[11px] text-brand hover:underline" onClick={() => setFix(p.id, f.id, undefined)}>
                               {t("follow.changed")} · ↺
                             </button>
                           )}
@@ -1189,34 +1205,49 @@ function Discrepancies() {
   const { scope, location, reload } = useSession();
   const { t } = useT();
   const [res, setRes] = useState<Record<string, Discrepancy["resolution"]>>({});
-  const list = discrepanciesInScope(scope);
+  const { filters, setFilters, pass } = useFilters();
+  const all = discrepanciesInScope(scope);
   if (!location) return null;
-  if (list.length === 0) return <Card><EmptyState icon={Scale} title={t("disc.emptyTitle")} description={t("disc.emptySub")} /></Card>;
+  if (all.length === 0) return <Card><EmptyState icon={Scale} title={t("disc.emptyTitle")} description={t("disc.emptySub")} /></Card>;
+  const resOf = (d: Discrepancy) => res[d.id] ?? d.resolution;
+  const list = all.filter((d) => pass("resolution", resOf(d)) && pass("reason", d.reason) && pass("item", d.itemId));
+  const groups: FilterGroup[] = [
+    { id: "resolution", label: t("disc.resolution"), options: optionsOf(all, resOf, (v) => t(`disc.res.${v}`), ["PENDING", "RETURNED_TO_SENDER", "FOUND", "LOST"]) },
+    { id: "reason", label: t("in.reason"), options: optionsOf(all, (d) => d.reason, (v) => t(`disc.${v}`), ["MISSING", "DAMAGED", "WRONG_ITEM", "OTHER"]) },
+    { id: "item", label: t("filter.item"), options: optionsOf(all, (d) => d.itemId, (v) => itemById(v).name) },
+  ];
   return (
     <Card className="gap-0 py-0">
+      <div className="flex border-b p-3 sm:px-4">
+        <FilterMenu groups={groups} value={filters} onChange={setFilters} />
+      </div>
+      {list.length === 0 ? (
+        <EmptyState icon={Search} title={t("table.noMatch")} />
+      ) : (
+      <Paged rows={list}>{(page) => (
       <Table>
         <TableHeader>
           <TableRow className="hover:bg-transparent">
-            <TableHead className="pl-6">{t("col.ref")}</TableHead>
+            <TableHead>{t("col.ref")}</TableHead>
             <TableHead>{t("col.route")}</TableHead>
             <TableHead>{t("col.item")}</TableHead>
-            <TableHead className="text-right">{t("disc.gap")}</TableHead>
+            <TableHead>{t("disc.gap")}</TableHead>
             <TableHead>{t("in.reason")}</TableHead>
-            <TableHead className="pr-6">{t("disc.resolution")}</TableHead>
+            <TableHead>{t("disc.resolution")}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {list.map((d) => {
+          {page.map((d) => {
             const r = res[d.id] ?? d.resolution;
             const canResolve = d.fromId === location.id || location.id === regionId();
             return (
               <TableRow key={d.id}>
-                <TableCell className="pl-6 font-mono text-xs">{d.transferRef}</TableCell>
+                <TableCell className="font-mono text-xs">{d.transferRef}</TableCell>
                 <TableCell className="text-muted-foreground"><span className="text-foreground">{locById(d.fromId).name}</span> → <span className="text-foreground">{locById(d.toId).name}</span></TableCell>
                 <TableCell className="whitespace-nowrap">{itemById(d.itemId).name} <span className="font-mono text-xs text-muted-foreground">{d.lot}</span></TableCell>
-                <TableCell className="text-right">{d.sentVials - d.receivedVials}<span className="text-muted-foreground"> / {d.sentVials}</span></TableCell>
+                <TableCell>{d.sentVials - d.receivedVials}<span className="text-muted-foreground"> / {d.sentVials}</span></TableCell>
                 <TableCell>{t(`disc.${d.reason}`)}</TableCell>
-                <TableCell className="pr-6">
+                <TableCell>
                   {r === "PENDING" && canResolve ? (
                     <Select
                       onValueChange={async (v) => {
@@ -1242,6 +1273,8 @@ function Discrepancies() {
           })}
         </TableBody>
       </Table>
+      )}</Paged>
+      )}
     </Card>
   );
 }
@@ -1251,39 +1284,71 @@ const trTone: Record<Transfer["status"], Tone> = { DISPATCHED: "warning", RECEIV
 function History() {
   const { scope } = useSession();
   const { t } = useT();
-  const list = transfersInScope(scope).sort((a, b) => b.dispatchedAt.localeCompare(a.dispatchedAt));
+  const [q, setQ] = useState("");
+  const { filters, setFilters, pass } = useFilters();
+  const all = transfersInScope(scope).sort((a, b) => b.dispatchedAt.localeCompare(a.dispatchedAt));
+  const needle = q.trim().toLowerCase();
+  const list = all.filter(
+    (tr) =>
+      (!needle || [tr.ref, locById(tr.fromId).name, locById(tr.toId).name].some((s) => s.toLowerCase().includes(needle))) &&
+      pass("status", tr.status) &&
+      pass("kind", tr.kind) &&
+      pass("place", [tr.fromId, tr.toId]),
+  );
+  const places = [...new Set(all.flatMap((tr) => [tr.fromId, tr.toId]))];
+  const groups: FilterGroup[] = [
+    { id: "status", label: t("filter.status"), options: optionsOf(all, (tr) => tr.status, (v) => t(`status.${v}`), ["DISPATCHED", "RECEIVED", "RECEIVED_WITH_DISCREPANCY"]) },
+    { id: "kind", label: t("hist.kind"), options: optionsOf(all, (tr) => tr.kind, (v) => (v === "REDISTRIBUTION" ? t("tr.redistribution") : t("hist.kTransfer")), ["TRANSFER", "REDISTRIBUTION"]) },
+    {
+      id: "place",
+      label: t("filter.place"),
+      options: places
+        .map((id) => ({ value: id, label: locById(id).name, n: all.filter((tr) => tr.fromId === id || tr.toId === id).length }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    },
+  ];
   return (
     <Card className="gap-0 py-0">
+      <div className="flex items-center gap-2 border-b p-3 sm:px-4">
+        <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("hist.search")} aria-label={t("hist.search")} className="pl-8" />
+        </div>
+        <FilterMenu groups={groups} value={filters} onChange={setFilters} />
+      </div>
+      {all.length === 0 ? (
+        <EmptyState icon={Send} title={t("hist.empty")} />
+      ) : list.length === 0 ? (
+        <EmptyState icon={Search} title={t("table.noMatch")} />
+      ) : (
+      <Paged rows={list}>{(page) => (
       <Table>
         <TableHeader>
           <TableRow className="hover:bg-transparent">
-            <TableHead className="pl-6">{t("col.ref")}</TableHead>
+            <TableHead>{t("col.ref")}</TableHead>
             <TableHead>{t("col.route")}</TableHead>
-            <TableHead className="text-right">{t("col.lines")}</TableHead>
+            <TableHead>{t("col.lines")}</TableHead>
             <TableHead>{t("col.sent")}</TableHead>
-            <TableHead className="pr-6">{t("col.status")}</TableHead>
+            <TableHead>{t("col.status")}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {list.map((tr) => (
+          {page.map((tr) => (
             <TableRow key={tr.id}>
-              <TableCell className="pl-6 whitespace-nowrap">
+              <TableCell className="whitespace-nowrap">
                 <span className="font-mono text-xs">{tr.ref}</span>
                 {tr.kind === "REDISTRIBUTION" && <span className="ml-2 text-xs text-muted-foreground">{t("tr.redistribution")}</span>}
               </TableCell>
               <TableCell className="text-muted-foreground"><span className="text-foreground">{locById(tr.fromId).name}</span> → <span className="text-foreground">{locById(tr.toId).name}</span></TableCell>
-              <TableCell className="text-right">{tr.lines.length}</TableCell>
+              <TableCell>{tr.lines.length}</TableCell>
               <TableCell className="whitespace-nowrap text-muted-foreground">{dateTime(tr.dispatchedAt)}</TableCell>
-              <TableCell className="pr-6"><StatusBadge tone={trTone[tr.status]}>{t(`status.${tr.status}`)}</StatusBadge></TableCell>
+              <TableCell><StatusBadge tone={trTone[tr.status]}>{t(`status.${tr.status}`)}</StatusBadge></TableCell>
             </TableRow>
           ))}
         </TableBody>
-        <TableFooter className="bg-transparent">
-          <TableRow className="hover:bg-transparent">
-            <TableCell colSpan={5} className="pl-6 text-xs font-normal text-muted-foreground">{t("hist.count", { n: list.length })}</TableCell>
-          </TableRow>
-        </TableFooter>
       </Table>
+      )}</Paged>
+      )}
     </Card>
   );
 }

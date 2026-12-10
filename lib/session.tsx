@@ -56,6 +56,13 @@ function toUser(p: Profile): User {
 
 const Ctx = createContext<Session | null>(null);
 
+/** tables whose changes reload the data (all are in the supabase_realtime publication, migration 20261209000014) */
+const LIVE_TABLES = [
+  "locations", "profiles", "items", "item_accessory_rules", "batches",
+  "stock_requests", "stock_transactions", "stock_transaction_lines", "transfer_discrepancies",
+  "stock_ledger", "stock_balance", "periods", "audit_log",
+] as const;
+
 export function SessionProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -78,13 +85,23 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
         setProfile(null);
         return null;
       }
-      const { data } = await supabaseBrowser()
+      const sb = supabaseBrowser();
+      const { data, error } = await sb
         .from("profiles")
         .select("id, email, full_name, phone, role, is_active, location_id")
         .eq("id", uid)
         .maybeSingle<Profile>();
-      if (data && data.is_active) await loadData(data);
-      setProfile(data && data.is_active ? data : null);
+      if (error) console.error("profile load failed:", error.message);
+      if (!data || !data.is_active) {
+        // A valid auth cookie with no usable profile (missing, inactive or unreadable) must not stay:
+        // the proxy would send /login back to / and the app would send / back to /login, forever.
+        // Local sign-out clears the cookie without a network call, so both sides agree on "signed out".
+        await sb.auth.signOut({ scope: "local" });
+        setProfile(null);
+        return null;
+      }
+      await loadData(data);
+      setProfile(data);
       return data;
     },
     [loadData],
@@ -92,6 +109,50 @@ export function SessionProvider({ children }: { children: React.ReactNode }) {
 
   const reload = useCallback(async () => {
     if (profile) await loadData(profile);
+  }, [profile, loadData]);
+
+  // Real time: any change to data this user can see reloads it. Changes that arrive together become one
+  // reload, and a reload never overlaps another. Also catches up when the tab comes back or the network returns.
+  useEffect(() => {
+    if (!profile) return;
+    const sb = supabaseBrowser();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    let again = false;
+    const run = async () => {
+      if (running) {
+        again = true;
+        return;
+      }
+      running = true;
+      try {
+        await loadData(profile);
+      } finally {
+        running = false;
+        if (again) {
+          again = false;
+          void run();
+        }
+      }
+    };
+    const soon = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => void run(), 500);
+    };
+    const channel = sb.channel(`live-${profile.id}`);
+    for (const table of LIVE_TABLES) channel.on("postgres_changes", { event: "*", schema: "public", table }, soon);
+    channel.subscribe();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") soon();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", soon);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", soon);
+      void sb.removeChannel(channel);
+    };
   }, [profile, loadData]);
 
   useEffect(() => {

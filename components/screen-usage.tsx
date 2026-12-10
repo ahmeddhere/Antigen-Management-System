@@ -24,6 +24,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState, PageHeader, StatusBadge, toCount } from "./common";
+import { FilterMenu, Paged, optionsOf, useFilters, type FilterGroup } from "./data-table";
 
 /** fx = 1: on a line that follows the vaccines, "used" was typed by hand instead of the suggested number */
 type Row = { good: number; openVial: number; vvm: number; expired: number; broken: number; fx?: number };
@@ -56,36 +57,52 @@ function TodayAcross({ root }: { root: Location }) {
   const facilities = (root.level === "REGION" ? childrenOf(root.id).flatMap((c) => (c.level === "DCC" ? childrenOf(c.id) : [c])) : childrenOf(root.id)).filter(
     (f) => f.level === "FACILITY" && f.active,
   );
+  const { filters, setFilters, pass } = useFilters();
   const missing = facilities.filter((f) => facilitiesMissingUsage.includes(f.id));
   const done = facilities.length - missing.length;
+  const statusOf = (f: Location) => (missing.includes(f) ? "missing" : "entered");
+  const shown = [...missing, ...facilities.filter((f) => !missing.includes(f))].filter((f) => pass("status", statusOf(f)) && pass("dcc", f.parentId ?? ""));
+  const groups: FilterGroup[] = [
+    { id: "status", label: t("filter.status"), options: optionsOf(facilities, statusOf, (v) => t(`use.${v}`), ["missing", "entered"]) },
+    { id: "dcc", label: t("col.dcc"), options: optionsOf(facilities, (f) => f.parentId ?? "", (v) => locById(v).name) },
+  ];
   return (
     <Card className="gap-0 pb-0">
       <CardHeader className="border-b pb-5">
         <CardTitle>{t("use.acrossTitle")}</CardTitle>
         <CardDescription>{t("use.acrossSub", { done, total: facilities.length })}</CardDescription>
+        <CardAction>
+          <FilterMenu groups={groups} value={filters} onChange={setFilters} />
+        </CardAction>
         <Progress value={(done / Math.max(facilities.length, 1)) * 100} className="mt-3 h-1.5" aria-label={t("use.acrossTitle")} />
       </CardHeader>
+      {shown.length === 0 ? (
+        <EmptyState title={t("table.noMatch")} />
+      ) : (
+      <Paged rows={shown}>{(page) => (
       <Table>
         <TableHeader>
           <TableRow className="hover:bg-transparent">
-            <TableHead className="pl-6">{t("col.facility")}</TableHead>
+            <TableHead>{t("col.facility")}</TableHead>
             <TableHead>{t("col.dcc")}</TableHead>
-            <TableHead className="pr-6">{t("col.status")}</TableHead>
+            <TableHead>{t("col.status")}</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {[...missing, ...facilities.filter((f) => !missing.includes(f))].map((f) => {
+          {page.map((f) => {
             const m = missing.includes(f);
             return (
               <TableRow key={f.id}>
-                <TableCell className="pl-6 font-medium">{f.name}</TableCell>
+                <TableCell className="font-medium">{f.name}</TableCell>
                 <TableCell className="text-muted-foreground">{locById(f.parentId!).name}</TableCell>
-                <TableCell className="pr-6">{m ? <StatusBadge tone="warning">{t("use.missing")}</StatusBadge> : <StatusBadge tone="success">{t("use.entered")}</StatusBadge>}</TableCell>
+                <TableCell>{m ? <StatusBadge tone="warning">{t("use.missing")}</StatusBadge> : <StatusBadge tone="success">{t("use.entered")}</StatusBadge>}</TableCell>
               </TableRow>
             );
           })}
         </TableBody>
       </Table>
+      )}</Paged>
+      )}
     </Card>
   );
 }
@@ -509,19 +526,19 @@ function UsageForm({
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="pl-6">{t("col.item")}</TableHead>
-                <TableHead className="text-right">{t("use.good")}</TableHead>
-                <TableHead className="text-right">{t("use.wastedTotal")}</TableHead>
-                <TableHead className="pr-6 text-right">{t("use.total")}</TableHead>
+                <TableHead>{t("col.item")}</TableHead>
+                <TableHead>{t("use.good")}</TableHead>
+                <TableHead>{t("use.wastedTotal")}</TableHead>
+                <TableHead>{t("use.total")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {lines.map((c) => (
                 <TableRow key={c.it.id}>
-                  <TableCell className="pl-6 font-medium">{c.it.name}</TableCell>
-                  <TableCell className="text-right tabular">{num(c.r.good)}</TableCell>
-                  <TableCell className={cn("text-right tabular", c.wasted > 0 ? "text-warning" : "text-muted-foreground")}>{num(c.wasted)}</TableCell>
-                  <TableCell className="pr-6 text-right font-semibold tabular">{num(c.total)}</TableCell>
+                  <TableCell className="font-medium">{c.it.name}</TableCell>
+                  <TableCell className="tabular">{num(c.r.good)}</TableCell>
+                  <TableCell className={cn("tabular", c.wasted > 0 ? "text-warning" : "text-muted-foreground")}>{num(c.wasted)}</TableCell>
+                  <TableCell className="font-semibold tabular">{num(c.total)}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
@@ -595,7 +612,7 @@ function UsageForm({
                             <p className={cn("truncate text-xs", c.stock === 0 ? "text-warning" : "text-muted-foreground")}>
                               {t("follow.with", { items: c.follow!.from })} · {t("use.inStock", { n: num(c.stock) })}
                               {c.follow!.changed && (
-                                <button type="button" className="ml-1.5 text-primary hover:underline" onClick={() => unfix(c.it.id)}>
+                                <button type="button" className="ml-1.5 text-brand hover:underline" onClick={() => unfix(c.it.id)}>
                                   {t("follow.changed")} · ↺
                                 </button>
                               )}
@@ -751,7 +768,7 @@ function NumField({
         onFocus={(e) => e.currentTarget.select()}
         onWheel={(e) => e.currentTarget.blur()}
         onChange={(e) => onChange(toCount(e.target.value))}
-        className={cn("h-9 px-2 text-right tabular", strong ? "border-primary/40 bg-primary/5 font-medium" : "bg-muted/20")}
+        className={cn("h-9 px-2 text-right tabular", strong ? "border-primary/40 bg-brand-soft/60 font-medium" : "bg-muted/20")}
       />
     </label>
   );

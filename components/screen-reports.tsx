@@ -52,7 +52,7 @@ function download(name: string, rows: (string | number)[][]) {
 const th = "h-10 px-3 text-right align-middle text-xs font-medium whitespace-nowrap text-muted-foreground";
 const td = "px-3 py-2.5 text-right whitespace-nowrap";
 const first = "sticky left-0 z-[1] bg-card text-left";
-const total = "bg-primary/5 font-semibold text-primary";
+const total = "bg-brand-soft/60 font-semibold text-brand";
 
 function ReportTable({ children }: { children: React.ReactNode }) {
   return (

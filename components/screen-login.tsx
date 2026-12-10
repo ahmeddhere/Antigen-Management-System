@@ -123,8 +123,7 @@ export default function LoginScreen() {
 function BrandPanel() {
   const { t } = useT();
   return (
-    <aside className="relative isolate hidden overflow-hidden bg-[oklch(0.3_0.07_240)] p-10 text-white lg:flex lg:flex-col dark:bg-[oklch(0.18_0.04_240)]">
-      <div aria-hidden className="absolute inset-0 -z-10 bg-[radial-gradient(60%_50%_at_20%_10%,oklch(0.55_0.12_220/45%),transparent),radial-gradient(50%_45%_at_90%_90%,oklch(0.6_0.12_165/35%),transparent)]" />
+    <aside className="relative isolate hidden overflow-hidden m-3 rounded-[20px] bg-sidebar p-10 text-white lg:flex lg:flex-col">
       <div aria-hidden className="absolute inset-0 -z-10 bg-[radial-gradient(oklch(1_0_0/9%)_1px,transparent_1px)] [background-size:20px_20px] [mask-image:linear-gradient(to_bottom,black,transparent)]" />
       <div className="flex items-center gap-3">
         <Mark className="size-9 ring-white/20" />
@@ -134,7 +133,7 @@ function BrandPanel() {
         <ColdChainArt className="w-full max-w-md drop-shadow-2xl" />
       </div>
       <div className="max-w-md">
-        <p className="text-xs font-semibold tracking-[0.14em] text-white/60 uppercase">Banadir EPI</p>
+        <p className="text-sm font-medium text-sidebar-foreground">Banadir EPI</p>
         <p className="mt-2 text-2xl leading-snug font-semibold tracking-tight text-balance">{t("app.tagline")}</p>
       </div>
     </aside>
@@ -147,8 +146,8 @@ function ColdChainArt({ className }: { className?: string }) {
     <svg viewBox="0 0 420 300" className={className} aria-hidden role="presentation">
       <defs>
         <linearGradient id="box" x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0" stopColor="oklch(0.98 0.01 230)" />
-          <stop offset="1" stopColor="oklch(0.88 0.03 230)" />
+          <stop offset="0" stopColor="#f7f6fd" />
+          <stop offset="1" stopColor="#dcd7f5" />
         </linearGradient>
         <linearGradient id="glass" x1="0" x2="1">
           <stop offset="0" stopColor="oklch(1 0 0 / 0.85)" />
@@ -157,24 +156,24 @@ function ColdChainArt({ className }: { className?: string }) {
         </linearGradient>
       </defs>
       <rect x="40" y="110" width="340" height="170" rx="22" fill="url(#box)" />
-      <rect x="40" y="96" width="340" height="34" rx="14" fill="oklch(0.94 0.02 230)" />
-      <rect x="60" y="150" width="300" height="110" rx="14" fill="oklch(0.36 0.07 240 / 0.12)" />
+      <rect x="40" y="96" width="340" height="34" rx="14" fill="#ece9fc" />
+      <rect x="60" y="150" width="300" height="110" rx="14" fill="rgba(31,29,51,0.10)" />
       {vials.map((i) => (
         <g key={i} transform={`translate(${86 + i * 56} 40)`}>
-          <rect x="4" y="0" width="26" height="14" rx="3" fill={i === 3 ? "oklch(0.75 0.14 70)" : "oklch(0.6 0.12 220)"} />
-          <rect x="0" y="12" width="34" height="8" rx="2" fill="oklch(0.85 0.02 230)" />
+          <rect x="4" y="0" width="26" height="14" rx="3" fill={i === 3 ? "#e9a90c" : "#6c5ce7"} />
+          <rect x="0" y="12" width="34" height="8" rx="2" fill="#d9d6ea" />
           <rect x="2" y="20" width="30" height="80" rx="8" fill="url(#glass)" stroke="oklch(1 0 0 / 0.9)" />
-          <rect x="6" y="56" width="22" height="40" rx="5" fill={i === 3 ? "oklch(0.8 0.12 75 / 0.75)" : "oklch(0.65 0.11 215 / 0.7)"} />
-          <circle cx="17" cy="42" r="7" fill="oklch(0.45 0.05 240)" />
-          <rect x="13.5" y="38.5" width="7" height="7" rx="1" fill={i === 3 ? "oklch(0.75 0.14 70)" : "oklch(0.97 0 0)"} />
+          <rect x="6" y="56" width="22" height="40" rx="5" fill={i === 3 ? "rgba(233,169,12,0.7)" : "rgba(123,110,240,0.7)"} />
+          <circle cx="17" cy="42" r="7" fill="#1f1d33" />
+          <rect x="13.5" y="38.5" width="7" height="7" rx="1" fill={i === 3 ? "#e9a90c" : "#ffffff"} />
         </g>
       ))}
       <g transform="translate(300 176)">
-        <rect width="54" height="64" rx="10" fill="oklch(0.3 0.06 240)" />
+        <rect width="54" height="64" rx="10" fill="#1f1d33" />
         <text x="27" y="32" textAnchor="middle" fontSize="16" fontWeight="600" fill="white" fontFamily="ui-sans-serif, system-ui">+4°</text>
-        <rect x="12" y="44" width="30" height="6" rx="3" fill="oklch(0.72 0.13 162)" />
+        <rect x="12" y="44" width="30" height="6" rx="3" fill="#4ad08a" />
       </g>
-      <g fill="oklch(0.36 0.07 240 / 0.35)">
+      <g fill="rgba(31,29,51,0.25)">
         <rect x="80" y="176" width="180" height="10" rx="5" />
         <rect x="80" y="196" width="130" height="10" rx="5" />
         <rect x="80" y="216" width="160" height="10" rx="5" />

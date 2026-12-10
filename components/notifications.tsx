@@ -128,29 +128,43 @@ export function NotificationBell() {
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" sideOffset={8} className="w-[min(92vw,380px)] gap-0 overflow-hidden rounded-xl p-0 shadow-raised">
-        <div className="flex items-center gap-2 border-b px-4 py-3">
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold">{t("bell.title")}</p>
-            <p className="text-xs text-muted-foreground">{unread ? t("bell.unread", { n: unread }) : t("bell.allRead")}</p>
-          </div>
-          <Button variant="ghost" size="icon-sm" onClick={refresh} disabled={busy} aria-label={t("bell.refresh")} title={t("bell.refresh")}>
+      <PopoverContent align="end" sideOffset={8} className="w-[min(92vw,300px)] gap-0 overflow-hidden rounded-lg p-0 shadow-raised">
+        <div className="flex h-9 items-center gap-0.5 border-b pr-1 pl-3">
+          <p className="flex-1 text-xs font-medium">
+            {t("bell.title")}
+            {unread > 0 && <span className="ml-1.5 text-muted-foreground tabular">{unread}</span>}
+          </p>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={refresh}
+            disabled={busy}
+            aria-label={t("bell.refresh")}
+            title={t("bell.refresh")}
+            className="size-6 text-muted-foreground hover:text-foreground [&_svg]:size-3"
+          >
             {busy ? <Loader2 className="animate-spin" /> : <RefreshCw />}
           </Button>
-          <Button variant="ghost" size="sm" onClick={markAll} disabled={!unread} className="text-xs">
-            <CheckCheck /> {t("bell.markAll")}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={markAll}
+            disabled={!unread}
+            aria-label={t("bell.markAll")}
+            title={t("bell.markAll")}
+            className="size-6 text-muted-foreground hover:text-foreground [&_svg]:size-3"
+          >
+            <CheckCheck />
           </Button>
         </div>
 
         {notes.length === 0 ? (
-          <div className="flex flex-col items-center px-6 py-10 text-center">
-            <span className="mb-3 grid size-10 place-items-center rounded-full bg-success-soft text-success">
-              <PackageCheck className="size-5" aria-hidden />
-            </span>
-            <p className="text-sm text-muted-foreground">{t("dash.noAlerts")}</p>
+          <div className="flex flex-col items-center gap-1.5 px-4 py-6 text-center">
+            <Bell className="size-3.5 text-muted-foreground/60" aria-hidden />
+            <p className="text-xs text-muted-foreground">{t("dash.noAlerts")}</p>
           </div>
         ) : (
-          <ul className="max-h-[min(60vh,420px)] divide-y overflow-y-auto">
+          <ul className="max-h-[min(50vh,320px)] overflow-y-auto py-0.5">
             {notes.map((n) => {
               const Icon = n.icon;
               const isNew = !seen.has(n.key);
@@ -162,18 +176,21 @@ export function NotificationBell() {
                       markRead(n.key);
                       setOpen(false);
                     }}
-                    className={cn("flex items-start gap-3 px-4 py-3 transition-colors hover:bg-muted/50 focus-visible:bg-muted/50 focus-visible:outline-none", isNew && "bg-primary/[0.04]")}
+                    className="flex items-start gap-2 px-3 py-1.5 transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none"
                   >
-                    <span
+                    <Icon
+                      aria-hidden
                       className={cn(
-                        "mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg",
-                        n.tone === "red" ? "bg-destructive-soft text-destructive" : n.tone === "amber" ? "bg-warning-soft text-warning" : "bg-info-soft text-info",
+                        "mt-0.5 size-3.5 shrink-0",
+                        n.tone === "red" ? "text-destructive" : n.tone === "amber" ? "text-warning" : "text-muted-foreground",
+                        !isNew && "opacity-50",
                       )}
-                    >
-                      <Icon className="size-4" aria-hidden />
-                    </span>
-                    <span className={cn("min-w-0 flex-1 text-sm leading-snug", isNew ? "text-foreground" : "text-muted-foreground")}>{n.text}</span>
-                    {isNew && <span className="mt-1.5 size-2 shrink-0 rounded-full bg-primary" aria-label={t("bell.new")} />}
+                    />
+                    <span className={cn("min-w-0 flex-1 text-xs leading-[18px]", isNew ? "text-foreground" : "text-muted-foreground")}>{n.text}</span>
+                    <span
+                      className={cn("mt-1.5 size-1.5 shrink-0 rounded-full", isNew ? "bg-primary" : "bg-transparent")}
+                      aria-label={isNew ? t("bell.new") : undefined}
+                    />
                   </Link>
                 </li>
               );

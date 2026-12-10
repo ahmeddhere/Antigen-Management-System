@@ -23,7 +23,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -32,29 +31,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { EmptyState, FieldError, PageHeader, StatusBadge } from "./common";
-
-function RowActions({ children }: { children: React.ReactNode }) {
-  return <div className="flex items-center justify-end gap-0.5">{children}</div>;
-}
-
-function RowAction({ label, danger, onClick, children }: { label: string; danger?: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={label}
-          onClick={onClick}
-          className={cn("text-muted-foreground hover:text-foreground", danger && "hover:bg-destructive/10 hover:text-destructive")}
-        >
-          {children}
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent>{label}</TooltipContent>
-    </Tooltip>
-  );
-}
+import { ActionsHead, FilterMenu, Paged, RowAction, RowActions, optionsOf, useFilters, type FilterGroup } from "./data-table";
 
 type T = ReturnType<typeof useT>["t"];
 
@@ -138,6 +115,7 @@ export function LocationsScreen() {
   const [edit, setEdit] = useState<{ loc?: Location; parent: Location } | null>(null);
   const [del, setDel] = useState<Location | null>(null);
   const [q, setQ] = useState("");
+  const { filters, setFilters, pass } = useFilters();
   const { busy, run } = useRpc();
   if (!admin) return <NoAccess />;
 
@@ -154,11 +132,19 @@ export function LocationsScreen() {
     if (open[loc.id]) childrenOf(loc.id).forEach((c) => walk(c, depth + 1));
   };
   walk(root, 0);
+  const kindOf = (l: Location) => placeKind(t, l);
+  const activeOf = (l: Location) => (l.active ? "active" : "inactive");
+  const filtering = Object.values(filters).some((v) => v.length > 0);
   const needle = q.trim().toLowerCase();
-  const shown = needle ? locations.filter((l) => l.name.toLowerCase().includes(needle)).map((loc) => ({ loc, depth: 0 })) : rows;
-  const parents = locations.filter((l) => childrenOf(l.id).length);
-  const allOpen = parents.every((l) => open[l.id]);
-  const setAll = (v: boolean) => setOpen(Object.fromEntries(parents.map((l) => [l.id, v || l.id === root.id])));
+  // a search or a filter shows a flat list of every match; otherwise the tree
+  const flat = needle || filtering;
+  const shown = flat
+    ? locations.filter((l) => l.name.toLowerCase().includes(needle) && pass("kind", kindOf(l)) && pass("status", activeOf(l))).map((loc) => ({ loc, depth: 0 }))
+    : rows;
+  const groups: FilterGroup[] = [
+    { id: "kind", label: t("filter.type"), options: optionsOf(locations, kindOf, (v) => v) },
+    { id: "status", label: t("filter.status"), options: optionsOf(locations, activeOf, (v) => t(`admin.${v}`), ["active", "inactive"]) },
+  ];
 
   return (
     <div>
@@ -168,35 +154,32 @@ export function LocationsScreen() {
         actions={<Button onClick={() => setEdit({ parent: root })}><Plus /> {t("admin.addPlace")}</Button>}
       />
       <Card className="gap-0 py-0">
-        <div className="flex flex-col gap-2 border-b p-3 sm:flex-row sm:items-center sm:px-4">
-          <div className="relative sm:w-72">
+        <div className="flex items-center gap-2 border-b p-3 sm:px-4">
+          <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
             <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("admin.searchPlaces")} aria-label={t("admin.searchPlaces")} className="pl-8" />
           </div>
-          {!needle && (
-            <Button variant="outline" className="sm:ml-auto" onClick={() => setAll(!allOpen)}>
-              {allOpen ? t("admin.collapseAll") : t("admin.expandAll")}
-            </Button>
-          )}
+          <FilterMenu groups={groups} value={filters} onChange={setFilters} />
         </div>
         {shown.length === 0 ? (
           <EmptyState title={t("table.noMatch")} className="py-10" />
         ) : (
+        <Paged rows={shown} resetKey={flat ? `${needle}|${JSON.stringify(filters)}` : ""}>{(page) => (
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="pl-4">{t("col.place")}</TableHead>
+              <TableHead>{t("col.place")}</TableHead>
               <TableHead className="hidden sm:table-cell">{t("col.type")}</TableHead>
               <TableHead className="hidden md:table-cell">{t("col.status")}</TableHead>
-              <TableHead className="w-0 pr-4"><span className="sr-only">{t("col.actions")}</span></TableHead>
+              <ActionsHead />
             </TableRow>
           </TableHeader>
           <TableBody>
-            {shown.map(({ loc, depth }) => {
-              const kids = needle ? [] : childrenOf(loc.id);
+            {page.map(({ loc, depth }) => {
+              const kids = flat ? [] : childrenOf(loc.id);
               return (
                 <TableRow key={loc.id} className={cn(!loc.active && "text-muted-foreground")}>
-                  <TableCell className="pl-4">
+                  <TableCell>
                     <div className="flex items-center gap-1.5" style={{ paddingLeft: depth * 20 }}>
                       {kids.length ? (
                         <Button variant="ghost" size="icon-xs" onClick={() => setOpen((o) => ({ ...o, [loc.id]: !o[loc.id] }))} aria-expanded={!!open[loc.id]} aria-label={loc.name}>
@@ -216,7 +199,7 @@ export function LocationsScreen() {
                   <TableCell className="hidden md:table-cell">
                     {loc.active ? <StatusBadge tone="success">{t("admin.active")}</StatusBadge> : <StatusBadge>{t("admin.inactive")}</StatusBadge>}
                   </TableCell>
-                  <TableCell className="pr-4">
+                  <TableCell>
                     <RowActions>
                       <RowAction label={t("action.edit")} onClick={() => setEdit({ loc, parent: loc.parentId ? locById(loc.parentId) : loc })}><Pencil /></RowAction>
                       {loc.level !== "REGION" && (
@@ -229,9 +212,10 @@ export function LocationsScreen() {
             })}
           </TableBody>
         </Table>
+        )}</Paged>
         )}
       </Card>
-      <p className="mt-3 text-xs text-muted-foreground">{t("admin.locRules")}</p>
+      <p className="mt-3 px-4 text-xs text-muted-foreground">{t("admin.locRules")}</p>
 
       {edit && <LocationDialog key={(edit.loc?.id ?? "new") + edit.parent.id} loc={edit.loc} parent={edit.parent} onClose={() => setEdit(null)} />}
       <ConfirmDelete
@@ -372,32 +356,51 @@ export function ItemsScreen() {
   const [edit, setEdit] = useState<Item | "new" | null>(null);
   const [del, setDel] = useState<Item | null>(null);
   const { busy, run } = useRpc();
+  const [q, setQ] = useState("");
+  const { filters, setFilters, pass } = useFilters();
   if (!admin) return <NoAccess />;
+  const parentOf = (it: Item) => (it.parentId ? "child" : "top");
+  const list = items.filter((it) => it.name.toLowerCase().includes(q.trim().toLowerCase()) && pass("type", it.type) && pass("parent", parentOf(it)));
+  const groups: FilterGroup[] = [
+    { id: "type", label: t("filter.type"), options: optionsOf(items, (it) => it.type, (v) => t(`type.${v}`), ["ANTIGEN", "DILUENT", "ACCESSORY"]) },
+    { id: "parent", label: t("admin.parent"), options: optionsOf(items, parentOf, (v) => t(v === "child" ? "filter.hasParent" : "filter.noParent"), ["top", "child"]) },
+  ];
   return (
     <div>
       <PageHeader title={t("nav.items")} description={t("admin.itemsSub")} actions={<Button onClick={() => setEdit("new")}><Plus /> {t("admin.newItem")}</Button>} />
       <Card className="gap-0 py-0">
+        <div className="flex items-center gap-2 border-b p-3 sm:px-4">
+          <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("admin.searchItems")} aria-label={t("admin.searchItems")} className="pl-8" />
+          </div>
+          <FilterMenu groups={groups} value={filters} onChange={setFilters} />
+        </div>
+        {list.length === 0 ? (
+          <EmptyState title={t("table.noMatch")} className="py-10" />
+        ) : (
+        <Paged rows={list}>{(page) => (
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="pl-6">{t("col.item")}</TableHead>
+              <TableHead>{t("col.item")}</TableHead>
               <TableHead>{t("col.type")}</TableHead>
               <TableHead className="hidden md:table-cell">{t("admin.parent")}</TableHead>
-              <TableHead className="text-right">{t("admin.packSize")}</TableHead>
-              <TableHead className="w-0 pr-4"><span className="sr-only">{t("col.actions")}</span></TableHead>
+              <TableHead>{t("admin.packSize")}</TableHead>
+              <ActionsHead />
             </TableRow>
           </TableHeader>
           <TableBody>
-            {items.map((it) => {
+            {page.map((it) => {
               return (
                 <TableRow key={it.id}>
-                  <TableCell className="pl-6">
+                  <TableCell>
                     <span className="font-medium">{it.name}</span>
                   </TableCell>
                   <TableCell><StatusBadge tone={it.type === "ANTIGEN" ? "info" : "neutral"} dot={false}>{t(`type.${it.type}`)}</StatusBadge></TableCell>
                   <TableCell className="hidden text-muted-foreground md:table-cell">{it.parentId ? itemById(it.parentId).name : "—"}</TableCell>
-                  <TableCell className="text-right tabular">{it.packSize}</TableCell>
-                  <TableCell className="pr-4">
+                  <TableCell className="tabular">{it.packSize}</TableCell>
+                  <TableCell>
                     <RowActions>
                       <RowAction label={t("action.edit")} onClick={() => setEdit(it)}><Pencil /></RowAction>
                       <RowAction label={t("action.delete")} danger onClick={() => setDel(it)}><Trash2 /></RowAction>
@@ -408,6 +411,8 @@ export function ItemsScreen() {
             })}
           </TableBody>
         </Table>
+        )}</Paged>
+        )}
       </Card>
 
       {edit && <ItemDialog key={edit === "new" ? "new" : edit.id} item={edit === "new" ? undefined : edit} onClose={() => setEdit(null)} />}
@@ -432,6 +437,9 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
   // a new item starts with nothing chosen, so the admin picks each value on purpose
   const [type, setType] = useState<ItemType | "">(item?.type ?? "");
   const [parent, setParent] = useState(item?.parentId ?? "");
+  // the "choose an antigen" error waits until the admin has opened the list and left it empty
+  const [parentTouched, setParentTouched] = useState(false);
+  const parentErr = parentTouched && !parent;
   const [baseUnit, setBaseUnit] = useState(item?.baseUnit ?? "");
   const [packUnit, setPackUnit] = useState(item?.packUnit ?? "");
   const [packSize, setPackSize] = useState(item ? String(item.packSize) : "");
@@ -472,11 +480,15 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
           {type === "DILUENT" && (
             <div className="grid gap-2 sm:col-span-2">
               <Label>{t("admin.parent")}</Label>
-              <Select value={parent} onValueChange={setParent}>
-                <SelectTrigger className="w-full"><SelectValue placeholder={t("admin.pickAntigen")} /></SelectTrigger>
+              <Select value={parent} onValueChange={setParent} onOpenChange={(o) => !o && setParentTouched(true)}>
+                <SelectTrigger className="w-full" aria-invalid={parentErr || undefined}><SelectValue placeholder={t("admin.pickAntigen")} /></SelectTrigger>
                 <SelectContent>{items.filter((i) => i.type === "ANTIGEN" && i.id !== item?.id).map((i) => <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>)}</SelectContent>
               </Select>
-              {!parent && <FieldError>{t("err.DILUENT_NEEDS_ANTIGEN")}</FieldError>}
+              {parentErr ? (
+                <FieldError>{t("err.DILUENT_NEEDS_ANTIGEN")}</FieldError>
+              ) : (
+                !parent && <p className="text-xs text-muted-foreground">{t("err.DILUENT_NEEDS_ANTIGEN")}</p>
+              )}
             </div>
           )}
           <div className="grid gap-2">
@@ -668,7 +680,7 @@ const PW_RULES = [
 const PW_LEVELS = [
   { key: "pw.weak", bar: "bg-destructive", text: "text-destructive" },
   { key: "pw.fair", bar: "bg-warning", text: "text-warning" },
-  { key: "pw.good", bar: "bg-primary", text: "text-primary" },
+  { key: "pw.good", bar: "bg-primary", text: "text-brand" },
   { key: "pw.strong", bar: "bg-success", text: "text-success" },
 ] as const;
 /** 0 weak, 1 fair, 2 good, 3 strong. Under 8 characters is always weak. */
@@ -745,32 +757,48 @@ export function UsersScreen() {
   const [del, setDel] = useState<User | null>(null);
   const [busy, setBusy] = useState(false);
   const [q, setQ] = useState("");
+  const { filters, setFilters, pass } = useFilters();
   if (!admin) return <NoAccess />;
-  const list = users.filter((u) => `${u.name} ${u.email} ${u.phone} ${locById(u.locationId)?.name ?? ""}`.toLowerCase().includes(q.toLowerCase()));
+  const activeOf = (u: User) => (u.active ? "active" : "inactive");
+  const placeOf = (u: User) => locById(u.locationId)?.name ?? "—";
+  const list = users.filter(
+    (u) =>
+      `${u.name} ${u.email} ${u.phone} ${locById(u.locationId)?.name ?? ""}`.toLowerCase().includes(q.toLowerCase()) &&
+      pass("role", u.role) &&
+      pass("status", activeOf(u)) &&
+      pass("place", placeOf(u)),
+  );
+  const groups: FilterGroup[] = [
+    { id: "role", label: t("filter.role"), options: optionsOf(users, (u) => u.role, (v) => t(`role.${v}`), ["ADMIN", "REGION", "DCC", "FACILITY"]) },
+    { id: "status", label: t("filter.status"), options: optionsOf(users, activeOf, (v) => t(`admin.${v}`), ["active", "inactive"]) },
+    { id: "place", label: t("filter.place"), options: optionsOf(users, placeOf, (v) => v) },
+  ];
   return (
     <div>
       <PageHeader title={t("nav.users")} description={t("admin.usersSub")} actions={<Button onClick={() => setEdit("new")}><Plus /> {t("admin.newUser")}</Button>} />
       <Card className="gap-0 py-0">
-        <div className="border-b p-4">
-          <div className="relative sm:w-72">
-            <Search className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("admin.searchUsers")} aria-label={t("admin.searchUsers")} className="h-8 pl-8" />
+        <div className="flex items-center gap-2 border-b p-3 sm:px-4">
+          <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("admin.searchUsers")} aria-label={t("admin.searchUsers")} className="pl-8" />
           </div>
+          <FilterMenu groups={groups} value={filters} onChange={setFilters} />
         </div>
+        <Paged rows={list}>{(page) => (
         <Table>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="pl-4">{t("col.name")}</TableHead>
+              <TableHead>{t("col.name")}</TableHead>
               <TableHead className="hidden lg:table-cell">{t("col.role")}</TableHead>
               <TableHead className="hidden xl:table-cell">{t("col.place")}</TableHead>
               <TableHead className="hidden sm:table-cell">{t("col.status")}</TableHead>
-              <TableHead className="w-0 pr-4"><span className="sr-only">{t("col.actions")}</span></TableHead>
+              <ActionsHead icons={3} />
             </TableRow>
           </TableHeader>
           <TableBody>
-            {list.map((u) => (
+            {page.map((u) => (
               <TableRow key={u.id}>
-                <TableCell className="pl-4">
+                <TableCell>
                   <div className="flex items-center gap-3">
                     <Avatar className="size-8"><AvatarFallback className="text-xs">{initials(u.name)}</AvatarFallback></Avatar>
                     <div className="max-w-[11rem] min-w-0 sm:max-w-xs">
@@ -786,7 +814,7 @@ export function UsersScreen() {
                 <TableCell className="hidden lg:table-cell">{roleLabel(t, u.role, locById(u.locationId))}</TableCell>
                 <TableCell className="hidden text-muted-foreground xl:table-cell">{locById(u.locationId)?.name}</TableCell>
                 <TableCell className="hidden sm:table-cell">{u.active ? <StatusBadge tone="success">{t("admin.active")}</StatusBadge> : <StatusBadge>{t("admin.inactive")}</StatusBadge>}</TableCell>
-                <TableCell className="pr-4">
+                <TableCell>
                   <RowActions>
                     <RowAction label={t("action.edit")} onClick={() => setEdit(u)}><Pencil /></RowAction>
                     <RowAction label={t("admin.resetPw")} onClick={() => setPw(u)}><KeyRound /></RowAction>
@@ -799,6 +827,7 @@ export function UsersScreen() {
             ))}
           </TableBody>
         </Table>
+        )}</Paged>
       </Card>
       {edit && <UserDialog key={edit === "new" ? "new" : edit.id} user={edit === "new" ? undefined : edit} onClose={() => setEdit(null)} />}
       {pw && <PasswordDialog user={pw} onClose={() => setPw(null)} />}
@@ -877,7 +906,7 @@ function UserDialog({ user, onClose }: { user?: User; onClose: () => void }) {
         </DialogHeader>
         <div className="grid gap-6">
           <section className="grid gap-4">
-            <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{t("admin.secAccount")}</h3>
+            <h3 className="text-[13px] font-semibold text-foreground">{t("admin.secAccount")}</h3>
             <div className="grid items-start gap-4 sm:grid-cols-2">
               <div className="grid content-start gap-2">
                 <Label htmlFor="u-name">{t("col.name")}</Label>
@@ -909,7 +938,7 @@ function UserDialog({ user, onClose }: { user?: User; onClose: () => void }) {
           <Separator />
 
           <section className="grid gap-4">
-            <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{t("admin.secAccess")}</h3>
+            <h3 className="text-[13px] font-semibold text-foreground">{t("admin.secAccess")}</h3>
             <div className="grid items-start gap-4 sm:grid-cols-2">
               <div className="grid content-start gap-2">
                 <Label>{t("col.role")}</Label>
@@ -1179,20 +1208,21 @@ export function AuditScreen() {
         {list.length === 0 ? (
           <EmptyState title={t("audit.empty")} />
         ) : (
+          <Paged rows={list} initial={20}>{(page) => (
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="pl-4 sm:pl-6">{t("audit.when")}</TableHead>
+                <TableHead>{t("audit.when")}</TableHead>
                 <TableHead className="hidden lg:table-cell">{t("audit.who")}</TableHead>
                 <TableHead className="hidden lg:table-cell">{t("audit.action")}</TableHead>
                 <TableHead className="hidden xl:table-cell">{t("audit.target")}</TableHead>
-                <TableHead className="pr-4 sm:pr-6">{t("audit.detail")}</TableHead>
+                <TableHead>{t("audit.detail")}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {list.map((a, i) => (
-                <TableRow key={i}>
-                  <TableCell className="pl-4 align-top sm:pl-6">
+              {page.map((a, i) => (
+                <TableRow key={`${a.at}-${i}`}>
+                  <TableCell className="align-top">
                     <span className="block max-w-[8.5rem] text-xs text-muted-foreground sm:max-w-none sm:text-sm sm:whitespace-nowrap">{dateTime(a.at)}</span>
                     <div className="mt-1.5 max-w-[11rem] lg:hidden"><AuditWho userId={a.userId} name={a.user} /></div>
                     <StatusBadge tone={auditTone(a.action)} dot={false} className="mt-1 h-auto max-w-[8.5rem] font-mono text-[11px] break-all whitespace-normal lg:hidden">{a.action}</StatusBadge>
@@ -1205,7 +1235,7 @@ export function AuditScreen() {
                     <span className="block font-medium break-words">{a.targetLabel}</span>
                     {a.targetLabel !== a.target && <span className="block font-mono text-[11px] break-all text-muted-foreground">{a.target}</span>}
                   </TableCell>
-                  <TableCell className="min-w-[6rem] pr-4 align-top whitespace-normal sm:pr-6">
+                  <TableCell className="min-w-[6rem] align-top whitespace-normal">
                     <span className="block font-medium break-words xl:hidden">{a.targetLabel}</span>
                     <div className="flex flex-wrap gap-1">
                       {a.fields.map((f) => (
@@ -1220,6 +1250,7 @@ export function AuditScreen() {
               ))}
             </TableBody>
           </Table>
+          )}</Paged>
         )}
       </Card>
     </div>
