@@ -1,7 +1,7 @@
 "use client";
 import { useSearchParams } from "next/navigation";
 import { useState, type CSSProperties, type ReactNode } from "react";
-import { ArrowRightLeft, Check, Inbox, Loader2, PackageCheck, Pencil, Plus, Search, Send, Trash2, X } from "lucide-react";
+import { ArrowRightLeft, Check, Copy, Inbox, Loader2, PackageCheck, Pencil, Plus, Search, Send, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { itemDb, locDb } from "@/lib/live";
@@ -20,6 +20,7 @@ import { date, dateTime, num } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Card, CardAction, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -554,9 +555,10 @@ function Cell({ label, wide, end, className, children }: { label: string; wide?:
   );
 }
 
-function NumInput({ value, onChange, max, label }: { value: number; onChange: (v: number) => void; max?: number; label: string }) {
+function NumInput({ id, value, onChange, max, label }: { id?: string; value: number; onChange: (v: number) => void; max?: number; label: string }) {
   return (
     <Input
+      id={id}
       type="number"
       inputMode="numeric"
       min={0}
@@ -848,7 +850,7 @@ function SendForm({ onDone }: { onDone?: () => void }) {
 }
 
 /* ---------------- Monthly distribution (Region) ---------------- */
-/** its own page in the sidebar (/distribution); it shares the form helpers of this file */
+/** its own page in the sidebar (/distribution): a list of distributions, each made and changed in a pop-up form */
 export function DistributionScreen() {
   const { location } = useSession();
   const { t } = useT();
@@ -856,60 +858,245 @@ export function DistributionScreen() {
   return (
     <div>
       <PageHeader title={t("dist.title")} description={t("dist.sub")} />
-      <Distribution />
+      <DistributionList />
     </div>
   );
 }
 
-const DIST_DRAFT = "epi.dist.draft";
-type Grid = Record<string, Record<string, number>>;
-/** the grid and the typed-over numbers kept on this device by "Save draft" until they are sent */
-function distDraft(): { grid: Grid; fixed: Grid } {
+const DIST_PLANS = "epi.dist.plans";
+const OLD_DIST_DRAFT = "epi.dist.draft";
+type Row = Record<string, number>;
+type Grid = Record<string, Row>;
+/** base: the vials every ticked place gets; grid / fixed: a place's own amounts, only for places that were changed */
+type DistDraft = { base: Row; baseFix: Row; chosen: string[]; grid: Grid; fixed: Grid };
+/** one distribution, kept on this device: a draft until it is sent, then a record that can be used again */
+type DistPlan = DistDraft & { id: string; name: string; status: "draft" | "sent"; at: string };
+
+const blankDraft = (): DistDraft => ({ base: {}, baseFix: {}, chosen: [], grid: {}, fixed: {} });
+const asDraft = (d: Partial<DistDraft> | undefined): DistDraft => ({
+  base: d?.base ?? {},
+  baseFix: d?.baseFix ?? {},
+  chosen: d?.chosen ?? Object.keys(d?.grid ?? {}),
+  grid: d?.grid ?? {},
+  fixed: d?.fixed ?? {},
+});
+function loadPlans(): DistPlan[] {
   try {
-    const d = JSON.parse(readStored(DIST_DRAFT) ?? "{}");
-    return { grid: d.grid ?? {}, fixed: d.fixed ?? {} };
+    const list: DistPlan[] = JSON.parse(readStored(DIST_PLANS) ?? "[]").map((p: DistPlan) => ({ ...p, ...asDraft(p) }));
+    // the single draft the page kept before distributions had a list
+    const old = readStored(OLD_DIST_DRAFT);
+    if (old) {
+      list.unshift({ ...asDraft(JSON.parse(old)), id: crypto.randomUUID(), name: "", status: "draft", at: new Date().toISOString() });
+      writeStored(DIST_PLANS, JSON.stringify(list));
+      writeStored(OLD_DIST_DRAFT, null);
+    }
+    return list;
   } catch {
-    return { grid: {}, fixed: {} };
+    return [];
   }
 }
 
-function Distribution() {
+const withValue = (row: Row, i: string, v: number | undefined) => {
+  const r = { ...row };
+  if (v === undefined) delete r[i];
+  else r[i] = v;
+  return r;
+};
+const withoutPlace = (g: Grid, p: string) => Object.fromEntries(Object.entries(g).filter(([id]) => id !== p));
+const isVaccine = (i: string) => antigens.some((a) => a.id === i);
+// what follows the vaccines (diluents and admin supply rules)
+const distFollowers = () => [...followTotals(antigens.map((a) => ({ antigenId: a.id, vials: 1 }))).keys()].map(itemById);
+const distColumns = () => [...antigens, ...distFollowers()];
+const suggestFor = (row: Row) => followTotals(antigens.map((a) => ({ antigenId: a.id, vials: row[a.id] ?? 0 })));
+/** the vials of one item a place gets: its own amounts if it has them, else the shared ones; diluents follow unless typed over */
+function planValue(d: DistDraft, p: string, i: string) {
+  const row = d.grid[p] ?? d.base;
+  if (isVaccine(i)) return row[i] ?? 0;
+  return (d.grid[p] !== undefined ? d.fixed[p]?.[i] : d.baseFix[i]) ?? suggestFor(row).get(i)?.packs ?? 0;
+}
+const planVials = (d: DistDraft, p: string) => antigens.reduce((s, a) => s + planValue(d, p, a.id), 0);
+const planTotal = (d: DistDraft) => d.chosen.reduce((s, p) => s + planVials(d, p), 0);
+const planItems = (d: DistDraft) => distColumns().filter((c) => d.chosen.some((p) => planValue(d, p, c.id) > 0)).map((c) => c.name).join(", ");
+const planPlaces = (d: DistDraft) => d.chosen.map((p) => locById(p).name).join(", ");
+
+/** the distributions as a table, the same way Receive lists what came in; New / Edit / Use again open the form */
+function DistributionList() {
   const { t } = useT();
-  const places = childrenOf(regionId()).filter((l) => l.active);
-  // the screen renders on the client after the session loads, so the draft can be read here
-  const [grid, setGrid] = useState<Grid>(() => distDraft().grid);
-  // diluent and supply numbers the user typed over the suggested ones
-  const [fixed, setFixed] = useState<Grid>(() => distDraft().fixed);
+  const [plans, setPlans] = useState<DistPlan[]>(loadPlans);
+  const [editing, setEditing] = useState<DistPlan | null>(null);
+  const [deleting, setDeleting] = useState<DistPlan | null>(null);
   const [q, setQ] = useState("");
-  const set = (p: string, i: string, v: number) => setGrid((g) => ({ ...g, [p]: { ...(g[p] ?? {}), [i]: v } }));
-  const setFix = (p: string, i: string, v: number | undefined) =>
-    setFixed((g) => {
-      const row = { ...(g[p] ?? {}) };
-      if (v === undefined) delete row[i];
-      else row[i] = v;
-      return { ...g, [p]: row };
-    });
-  // what follows the vaccines (diluents and admin supply rules), one column each after the vaccines
-  const followers = [...followTotals(antigens.map((a) => ({ antigenId: a.id, vials: 1 }))).keys()].map(itemById);
-  const suggested = (p: string) => followTotals(antigens.map((a) => ({ antigenId: a.id, vials: grid[p]?.[a.id] ?? 0 })));
-  const value = (p: string, i: string) =>
-    antigens.some((a) => a.id === i) ? (grid[p]?.[i] ?? 0) : (fixed[p]?.[i] ?? suggested(p).get(i)?.packs ?? 0);
-  const columns = [...antigens, ...followers];
-  const colTotal = (i: string) => places.reduce((s, p) => s + value(p.id, i), 0);
-  // what can go out: whole vials of lots still in date, counted per lot the way dispatchAll takes them
-  const regionVials = (i: string) => lotsOf(regionId()).filter((l) => l.itemId === i && daysUntil(l.expiry) > 0).reduce((s, l) => s + packsOf(i, l.doses), 0);
-  const rowTotal = (p: string) => antigens.reduce((a, it) => a + (grid[p]?.[it.id] ?? 0), 0);
-  const filled = places.filter((p) => rowTotal(p.id) > 0).length;
-  const totalVials = places.reduce((s, p) => s + rowTotal(p.id), 0);
-  const over = columns.some((a) => colTotal(a.id) > regionVials(a.id));
-  const shown = places.filter((p) => p.name.toLowerCase().includes(q.trim().toLowerCase()));
+  const { filters, setFilters, pass } = useFilters();
+  const store = (next: DistPlan[]) => {
+    setPlans(next);
+    writeStored(DIST_PLANS, next.length ? JSON.stringify(next) : null);
+  };
+  /** puts the given plans first, replacing any with the same id */
+  const upsert = (...ps: DistPlan[]) => store([...ps, ...plans.filter((x) => !ps.some((p) => p.id === x.id))]);
+  const fresh = (d: DistDraft, name: string): DistPlan => ({ ...d, id: crypto.randomUUID(), name, status: "draft", at: new Date().toISOString() });
+  const nameOf = (p: DistPlan) => p.name || t("dist.defaultName", { date: date(p.at.slice(0, 10)) });
+
+  const all = [...plans].sort((a, b) => (a.status === b.status ? b.at.localeCompare(a.at) : a.status === "draft" ? -1 : 1));
+  const needle = q.trim().toLowerCase();
+  const list = all.filter((p) => (!needle || [nameOf(p), planPlaces(p), planItems(p)].some((s) => s.toLowerCase().includes(needle))) && pass("status", p.status));
+  const groups: FilterGroup[] = [{ id: "status", label: t("filter.status"), options: optionsOf(all, (p) => p.status, (v) => t(`dist.s.${v}`), ["draft", "sent"]) }];
+
+  return (
+    <>
+      <Card className="gap-0 py-0">
+        <Toolbar
+          q={q}
+          setQ={setQ}
+          placeholder={t("dist.search")}
+          filters={<FilterMenu groups={groups} value={filters} onChange={setFilters} />}
+          action={<Button onClick={() => setEditing(fresh(blankDraft(), ""))}><Plus /> {t("dist.new")}</Button>}
+        />
+        {all.length === 0 ? (
+          <EmptyState icon={Send} title={t("dist.empty")} description={t("dist.sub")} />
+        ) : list.length === 0 ? (
+          <EmptyState icon={Search} title={t("table.noMatch")} />
+        ) : (
+          <Paged rows={list}>{(page) => (
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>{t("dist.name")}</TableHead>
+                  <TableHead>{t("dist.step2")}</TableHead>
+                  <TableHead>{t("col.items")}</TableHead>
+                  <TableHead className="text-right">{t("col.vials")}</TableHead>
+                  <TableHead>{t("col.status")}</TableHead>
+                  <TableHead>{t("dist.when")}</TableHead>
+                  <ActionsHead />
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {page.map((p) => (
+                  <TableRow key={p.id}>
+                    <TableCell className="font-medium whitespace-nowrap">{nameOf(p)}</TableCell>
+                    <TableCell className="max-w-56 truncate text-sm" title={planPlaces(p)}>
+                      {p.chosen.length ? <>{t("dist.placesN", { n: p.chosen.length })} <span className="text-muted-foreground">· {planPlaces(p)}</span></> : "—"}
+                    </TableCell>
+                    <TableCell className="max-w-56 truncate text-sm" title={planItems(p)}>{planItems(p) || "—"}</TableCell>
+                    <TableCell className="text-right tabular">{num(planTotal(p))}</TableCell>
+                    <TableCell><StatusBadge tone={p.status === "sent" ? "success" : "warning"}>{t(`dist.s.${p.status}`)}</StatusBadge></TableCell>
+                    <TableCell className="whitespace-nowrap text-muted-foreground">{dateTime(p.at)}</TableCell>
+                    <TableCell>
+                      <RowActions>
+                        {p.status === "draft" ? (
+                          <RowAction label={t("action.edit")} onClick={() => setEditing(p)}><Pencil /></RowAction>
+                        ) : (
+                          <RowAction label={t("dist.again")} onClick={() => setEditing(fresh(p, p.name))}><Copy /></RowAction>
+                        )}
+                        <RowAction label={t("action.delete")} danger onClick={() => setDeleting(p)}><Trash2 /></RowAction>
+                      </RowActions>
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}</Paged>
+        )}
+      </Card>
+
+      {editing && (
+        <FormDialog open onClose={() => setEditing(null)} title={plans.some((p) => p.id === editing.id) ? t("dist.edit") : t("dist.new")} description={t("dist.newSub")}>
+          <DistributionForm
+            key={editing.id}
+            plan={editing}
+            onSave={(p) => {
+              upsert(p);
+              toast.success(t("dist.saved"));
+              setEditing(null);
+            }}
+            onCancel={() => setEditing(null)}
+            onSent={(ps) => {
+              upsert(...ps);
+              // a place that failed stays in a draft that is still open, so it can be fixed and sent again
+              const left = ps.find((p) => p.status === "draft");
+              setEditing(left ?? null);
+            }}
+          />
+        </FormDialog>
+      )}
+
+      <Dialog open={!!deleting} onOpenChange={(o) => !o && setDeleting(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{deleting && t("dist.deleteTitle", { name: nameOf(deleting) })}</DialogTitle>
+            <DialogDescription>{t("dist.deleteBody")}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setDeleting(null)}>{t("action.cancel")}</Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                store(plans.filter((p) => p.id !== deleting?.id));
+                setDeleting(null);
+              }}
+            >
+              {t("action.delete")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
+
+/** the pop-up form of one distribution: a name, the vials once, the places; Save draft keeps it, Send makes one transfer per place */
+function DistributionForm({ plan, onSave, onSent, onCancel }: { plan: DistPlan; onSave: (p: DistPlan) => void; onSent: (ps: DistPlan[]) => void; onCancel: () => void }) {
+  const { t } = useT();
   const { reload } = useSession();
+  const places = childrenOf(regionId()).filter((l) => l.active);
+  const [name, setName] = useState(plan.name);
+  const [base, setBase] = useState<Row>(plan.base);
+  // diluent and supply numbers typed over the suggested ones, for the shared amounts
+  const [baseFix, setBaseFix] = useState<Row>(plan.baseFix);
+  const [chosen, setChosen] = useState<string[]>(plan.chosen.filter((id) => places.some((p) => p.id === id)));
+  const [grid, setGrid] = useState<Grid>(plan.grid);
+  const [fixed, setFixed] = useState<Grid>(plan.fixed);
+  // the place whose own amounts are open for editing
+  const [open, setOpen] = useState<string | null>(null);
+  const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
-  // Place | one column per antigen, then per diluent / supply | row total (vaccine vials)
-  const cols = colsOf(`minmax(160px,1fr) repeat(${columns.length}, 96px) 80px`);
+
+  const cur: DistDraft = { base, baseFix, chosen, grid, fixed };
+  const followers = distFollowers();
+  const columns = [...antigens, ...followers];
+  const own = (p: string) => grid[p] !== undefined;
+  const value = (p: string, i: string) => planValue(cur, p, i);
+  const baseValue = (i: string) => (isVaccine(i) ? (base[i] ?? 0) : (baseFix[i] ?? suggestFor(base).get(i)?.packs ?? 0));
+  const ticked = places.filter((p) => chosen.includes(p.id));
+  const rowTotal = (p: string) => planVials(cur, p);
+  const colTotal = (i: string) => ticked.reduce((s, p) => s + value(p.id, i), 0);
+  // what can go out: whole vials of lots still in date, counted per lot the way send takes them
+  const regionVials = (i: string) => lotsOf(regionId()).filter((l) => l.itemId === i && daysUntil(l.expiry) > 0).reduce((s, l) => s + packsOf(i, l.doses), 0);
+  const sending = ticked.filter((p) => rowTotal(p.id) > 0);
+  const totalVials = sending.reduce((s, p) => s + rowTotal(p.id), 0);
+  const over = columns.some((c) => colTotal(c.id) > regionVials(c.id));
+  const shown = places.filter((p) => p.name.toLowerCase().includes(q.trim().toLowerCase()));
+  const asPlan = (d: DistDraft, extra?: Partial<DistPlan>): DistPlan => ({ ...plan, ...d, name: name.trim(), at: new Date().toISOString(), ...extra });
+
+  const setBaseValue = (i: string, v: number | undefined) => (isVaccine(i) ? setBase((b) => withValue(b, i, v)) : setBaseFix((b) => withValue(b, i, v)));
+  const setOwnValue = (p: string, i: string, v: number) =>
+    isVaccine(i) ? setGrid((g) => ({ ...g, [p]: withValue(g[p] ?? {}, i, v) })) : setFixed((g) => ({ ...g, [p]: withValue(g[p] ?? {}, i, v) }));
+  const resetPlace = (p: string) => {
+    setGrid((g) => withoutPlace(g, p));
+    setFixed((g) => withoutPlace(g, p));
+    setOpen((o) => (o === p ? null : o));
+  };
+  const makeOwn = (p: string) => {
+    setGrid((g) => ({ ...g, [p]: Object.fromEntries(antigens.map((a) => [a.id, base[a.id] ?? 0])) }));
+    setFixed((g) => ({ ...g, [p]: { ...baseFix } }));
+    setOpen(p);
+  };
+  const toggle = (p: string, on: boolean) => {
+    setChosen((c) => (on ? [...c, p] : c.filter((x) => x !== p)));
+    if (!on) resetPlace(p);
+  };
 
   // one transfer per place, all sharing a batch_ref; lots split first-expiry-first; diluent follows its antigen
-  async function dispatchAll() {
+  async function send() {
     setBusy(true);
     const left = new Map(lotsOf(regionId()).filter((l) => daysUntil(l.expiry) > 0).map((l) => [l.batchId, packsOf(l.itemId, l.doses)]));
     const take = (itemId: string, vials: number) => {
@@ -926,12 +1113,9 @@ function Distribution() {
       return out;
     };
     const batchRef = crypto.randomUUID();
-    let ok = 0;
     const failed: string[] = [];
     const sent: string[] = [];
-    for (const p of places) {
-      // nothing goes to a place with no vaccine vials; its diluent and supplies are as shown in the grid
-      if (!rowTotal(p.id)) continue;
+    for (const p of sending) {
       const before = new Map(left);
       let short: string | null = null;
       const lines = columns.flatMap((it) => {
@@ -941,7 +1125,7 @@ function Distribution() {
         if (got.reduce((n, x) => n + x.vials, 0) < v) short ??= it.name;
         return got;
       });
-      // a place gets its whole row or nothing, never a silent part of it
+      // a place gets its whole list or nothing, never a silent part of it
       if (short) {
         before.forEach((v, k) => left.set(k, v));
         failed.push(t("val.distShort", { item: short, place: p.name }));
@@ -951,126 +1135,183 @@ function Distribution() {
       try {
         const { error } = await supabaseBrowser().rpc("rpc_dispatch", { p_to: locDb(p.id), p_lines: lines, p_batch_ref: batchRef });
         if (error) failed.push(`${p.name}: ${errText(t, error)}`);
-        else {
-          ok++;
-          sent.push(p.id);
-        }
+        else sent.push(p.id);
       } catch (e) {
         failed.push(`${p.name}: ${thrownText(t, e)}`);
       }
       if (!sent.includes(p.id)) before.forEach((v, k) => left.set(k, v));
     }
     setBusy(false);
-    if (ok) toast.success(t("dist.done", { n: ok }));
+    if (sent.length) toast.success(t("dist.done", { n: sent.length }));
     if (failed.length) toast.error(failed.join("\n"), { duration: 15000 });
-    // rows that went out are cleared; rows that failed stay so they can be fixed and sent again
-    const keep = (g: Grid) => Object.fromEntries(Object.entries(g).filter(([id]) => !sent.includes(id)));
-    const next = { grid: keep(grid), fixed: keep(fixed) };
-    setGrid(next.grid);
-    setFixed(next.fixed);
-    writeStored(DIST_DRAFT, Object.values(next.grid).some((r) => Object.values(r).some((v) => v > 0)) ? JSON.stringify(next) : null);
+    const only = (ids: string[]): DistDraft => {
+      const pick = (g: Grid) => Object.fromEntries(Object.entries(g).filter(([id]) => ids.includes(id)));
+      return { base, baseFix, chosen: ids, grid: pick(grid), fixed: pick(fixed) };
+    };
+    const rest = chosen.filter((id) => !sent.includes(id));
+    if (!sent.length) {
+      // nothing went out: keep it as a draft
+      onSent([asPlan(cur)]);
+    } else if (!failed.length) {
+      // everything that had vials went out: this distribution is now a sent record
+      onSent([asPlan(only(sent), { status: "sent" })]);
+    } else {
+      // part went out: a sent record for those places, and this draft keeps the rest
+      onSent([asPlan(only(sent), { id: crypto.randomUUID(), status: "sent" }), asPlan(only(rest))]);
+    }
     await reload();
   }
 
+  /** one shared amount, with the total for every ticked place and what the store has left */
+  const baseField = (it: { id: string; name: string }, follower: boolean) => {
+    const have = regionVials(it.id);
+    const tot = colTotal(it.id);
+    const changed = follower && baseFix[it.id] !== undefined;
+    const from = follower ? (suggestFor(base).get(it.id)?.from ?? []).map((x) => itemById(x).name).join(", ") : "";
+    return (
+      <Field
+        key={it.id}
+        label={it.name}
+        htmlFor={`dist-${it.id}`}
+        hint={ticked.length ? t("dist.leftAll", { total: num(tot), left: num(Math.max(have - tot, 0)), have: num(have) }) : t("dist.inStore", { have: num(have) })}
+        error={tot > have ? t("dist.overStore", { have: num(have) }) : undefined}
+      >
+        <NumInput id={`dist-${it.id}`} value={baseValue(it.id)} max={tot > have ? 0 : undefined} label={it.name} onChange={(n) => setBaseValue(it.id, n)} />
+        {follower && (
+          <p className="text-xs text-muted-foreground">
+            {t("follow.with", { items: from || "—" })}
+            {changed && (
+              <>
+                {" · "}
+                <button type="button" className="text-brand hover:underline" onClick={() => setBaseValue(it.id, undefined)}>
+                  {t("follow.reset")}
+                </button>
+              </>
+            )}
+          </p>
+        )}
+      </Field>
+    );
+  };
+
   return (
-    <Card className="gap-0 py-0">
+    <div>
       <FormFields>
+        <Field label={t("dist.name")} htmlFor="dist-name">
+          <Input id="dist-name" value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder={t("dist.defaultName", { date: date(TODAY) })} className="h-9" />
+        </Field>
         <Field label={t("send.from")}>
           <ReadOnlyBox>{locById(regionId()).name}</ReadOnlyBox>
         </Field>
-        <Field label={t("col.place")} htmlFor="dist-q">
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-            <Input id="dist-q" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("admin.searchPlaces")} className="h-9 pl-8" />
-          </div>
-        </Field>
       </FormFields>
 
-      <div className="overflow-x-auto">
-        <div className="md:min-w-max">
-          <LinesHead cols={cols} labels={[{ text: t("col.place") }, ...columns.map((a) => ({ text: a.name, end: true })), { text: t("dist.total"), end: true }]} />
-          {shown.length === 0 ? (
-            <EmptyState title={t("table.noMatch")} />
-          ) : (
-            <ul className="divide-y">
-              {shown.map((p) => {
-                const rt = rowTotal(p.id);
-                return (
-                  <LineRow key={p.id} cols={cols}>
-                    <div className="col-span-2 min-w-0 md:col-span-1">
-                      <p className="truncate font-medium">{p.name}</p>
-                      {p.ownership && <p className="text-xs text-muted-foreground">{placeKind(t, p)}</p>}
-                    </div>
-                    {antigens.map((a) => (
-                      <Cell key={a.id} label={a.name}>
-                        <NumInput value={grid[p.id]?.[a.id] ?? 0} label={`${p.name} ${a.name}`} onChange={(v) => set(p.id, a.id, v)} />
-                      </Cell>
-                    ))}
-                    {followers.map((f) => {
-                      const changed = fixed[p.id]?.[f.id] !== undefined;
-                      return (
-                        <Cell key={f.id} label={f.name} className={cn("rounded-md md:bg-muted/40", changed && "md:ring-1 md:ring-primary/40")}>
-                          <NumInput
-                            value={value(p.id, f.id)}
-                            label={`${p.name} ${f.name} (${t("follow.with", { items: (suggested(p.id).get(f.id)?.from ?? []).map((x) => itemById(x).name).join(", ") || "—" })})`}
-                            onChange={(v) => setFix(p.id, f.id, v)}
-                          />
-                          {changed && (
-                            <button type="button" className="mt-0.5 block w-full text-right text-[11px] text-brand hover:underline" onClick={() => setFix(p.id, f.id, undefined)}>
-                              {t("follow.changed")} · ↺
-                            </button>
-                          )}
-                        </Cell>
-                      );
-                    })}
-                    <Cell label={t("dist.total")} end>
-                      <span className={cn("text-sm tabular", rt ? "font-medium" : "text-muted-foreground")}>{num(rt)}</span>
-                    </Cell>
-                  </LineRow>
-                );
-              })}
-            </ul>
-          )}
-          <div style={cols} className="hidden gap-3 border-t bg-muted/40 px-4 py-2.5 text-sm sm:px-6 md:grid md:[grid-template-columns:var(--cols)]">
-            <span className="font-medium">{t("dist.total")}</span>
-            {columns.map((a) => {
-              const tot = colTotal(a.id);
-              const av = regionVials(a.id);
-              return (
-                <span key={a.id} className={cn("text-right tabular", tot > av && "font-semibold text-destructive")}>
-                  {num(tot)} <span className="text-xs font-normal text-muted-foreground">/ {num(av)}</span>
-                </span>
-              );
-            })}
-            <span className="text-right font-medium tabular">{num(totalVials)}</span>
-          </div>
+      <section className="grid gap-4 border-b p-4 sm:p-6">
+        <div>
+          <h3 className="text-sm font-semibold">{t("dist.step1")}</h3>
+          <p className="text-xs text-muted-foreground">{t("dist.step1Sub")}</p>
         </div>
-      </div>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{antigens.map((a) => baseField(a, false))}</div>
+        {followers.length > 0 && (
+          <>
+            <h4 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">{t("dist.followers")}</h4>
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">{followers.map((f) => baseField(f, true))}</div>
+          </>
+        )}
+      </section>
 
-      <FormFooter
-        left={
+      <section className="grid gap-3 pt-4 sm:pt-6">
+        <div className="flex flex-wrap items-center gap-2 px-4 sm:px-6">
+          <h3 className="mr-auto text-sm font-semibold">
+            {t("dist.step2")} <span className="font-normal text-muted-foreground tabular">· {t("dist.chosen", { n: ticked.length })}</span>
+          </h3>
+          <div className="relative w-full sm:w-60">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("admin.searchPlaces")} aria-label={t("admin.searchPlaces")} className="h-9 pl-8" />
+          </div>
+          <Button variant="outline" disabled={shown.every((p) => chosen.includes(p.id))} onClick={() => setChosen((c) => [...new Set([...c, ...shown.map((p) => p.id)])])}>
+            {t("dist.selectAll")}
+          </Button>
           <Button
-            variant="outline"
+            variant="ghost"
+            disabled={!chosen.length}
             onClick={() => {
-              writeStored(DIST_DRAFT, JSON.stringify({ grid, fixed }));
-              toast.success(t("dist.saved"));
+              setChosen([]);
+              setGrid({});
+              setFixed({});
+              setOpen(null);
             }}
           >
-            {t("dist.saveDraft")}
+            {t("dist.clear")}
           </Button>
-        }
+        </div>
+        {shown.length === 0 ? (
+          <EmptyState title={t("table.noMatch")} />
+        ) : (
+          <ul className="divide-y border-t">
+            {shown.map((p) => {
+              const on = chosen.includes(p.id);
+              const summary = columns.filter((c) => value(p.id, c.id) > 0).map((c) => `${c.name} ${num(value(p.id, c.id))}`).join(" · ");
+              return (
+                <li key={p.id} className={cn("px-4 py-3 sm:px-6", on && "bg-muted/30")}>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <Checkbox id={`dist-p-${p.id}`} checked={on} onCheckedChange={(v) => toggle(p.id, v === true)} />
+                    <label htmlFor={`dist-p-${p.id}`} className="min-w-0 flex-1 cursor-pointer">
+                      <span className="block truncate font-medium">{p.name}</span>
+                      <span className="block truncate text-xs text-muted-foreground">{on ? summary || t("dist.nothing") : p.ownership ? placeKind(t, p) : ""}</span>
+                    </label>
+                    {on && (
+                      <div className="flex items-center gap-2">
+                        {own(p.id) && <Badge variant="secondary">{t("dist.own")}</Badge>}
+                        <span className="text-sm font-medium whitespace-nowrap tabular">{t("word.vials", { n: num(rowTotal(p.id)) })}</span>
+                        {own(p.id) ? (
+                          <>
+                            <Button variant="ghost" size="sm" onClick={() => setOpen(open === p.id ? null : p.id)}>
+                              {open === p.id ? t("dist.hide") : t("action.edit")}
+                            </Button>
+                            <Button variant="ghost" size="sm" onClick={() => resetPlace(p.id)}>
+                              {t("dist.useSame")}
+                            </Button>
+                          </>
+                        ) : (
+                          <Button variant="ghost" size="sm" onClick={() => makeOwn(p.id)}>
+                            {t("dist.change")}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {on && own(p.id) && open === p.id && (
+                    <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:pl-7 lg:grid-cols-5">
+                      {columns.map((c) => (
+                        <div key={c.id} className="grid gap-1">
+                          <Label htmlFor={`dist-${p.id}-${c.id}`} className="text-xs text-muted-foreground">{c.name}</Label>
+                          <NumInput id={`dist-${p.id}-${c.id}`} value={value(p.id, c.id)} label={`${p.name} ${c.name}`} onChange={(n) => setOwnValue(p.id, c.id, n)} />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <FormFooter
+        left={<Button variant="outline" disabled={busy} onClick={() => onSave(asPlan(cur, { status: "draft" }))}>{t("dist.saveDraft")}</Button>}
         stats={<>
-          <FooterStat label={t("dist.filled")} value={`${filled} / ${places.length}`} />
+          <FooterStat label={t("dist.filled")} value={`${sending.length}`} />
           <FooterStat label={t("col.vials")} value={num(totalVials)} danger={over} />
         </>}
         note={t("dist.note")}
       >
-        <Button disabled={!filled || over || busy} onClick={dispatchAll}>
+        <Button variant="ghost" disabled={busy} onClick={onCancel}>{t("action.cancel")}</Button>
+        <Button disabled={!sending.length || over || busy} onClick={send}>
           {busy && <Loader2 className="animate-spin" />}
-          {t("dist.dispatch", { n: filled })}
+          {t("dist.dispatch", { n: sending.length })}
         </Button>
       </FormFooter>
-    </Card>
+    </div>
   );
 }
 

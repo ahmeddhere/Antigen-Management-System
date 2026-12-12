@@ -32,6 +32,39 @@ export function flowTotal(o: { stores: Set<string>; rootId: string; metric: Metr
   return s;
 }
 
+/** one item's total per day over a span: day ("YYYY-MM-DD") → qty */
+export function dailyTotals(o: { stores: Set<string>; rootId: string; metric: Metric; itemId: string; span: Span }) {
+  const m = new Map<string, number>();
+  for (const f of flows) {
+    if (f.itemId !== o.itemId || !o.stores.has(f.locId) || f.day < o.span.from || f.day > o.span.to) continue;
+    if (counts(f, o.metric, o.rootId)) m.set(f.day, (m.get(f.day) ?? 0) + f.qty);
+  }
+  return m;
+}
+
+/** one item's signed stock change per day over a span (every movement in minus out): day → doses */
+export function dailyNet(o: { stores: Set<string>; itemId: string; span: Span }) {
+  const m = new Map<string, number>();
+  for (const f of flows) {
+    if (f.itemId !== o.itemId || !o.stores.has(f.locId) || f.day < o.span.from || f.day > o.span.to) continue;
+    m.set(f.day, (m.get(f.day) ?? 0) + f.net);
+  }
+  return m;
+}
+
+/** usable doses of one item that expire within the given number of days */
+export function expiringSoon(stores: Set<string>, itemId: string, within = 60) {
+  let s = 0;
+  for (const b of balances) {
+    if (!stores.has(b.storeId) || b.doses <= 0) continue;
+    const bt = batchById(b.batchId);
+    if (bt.itemId !== itemId) continue;
+    const d = daysUntil(bt.expiry);
+    if (d > 0 && d <= within) s += b.doses;
+  }
+  return s;
+}
+
 /** usable doses now (not expired) */
 export function onHand(stores: Set<string>, itemId?: string) {
   let s = 0;
@@ -59,32 +92,52 @@ export function placesUnder(root: Location, scope: Set<string>) {
   return [own, ...kids];
 }
 
+/** one antigen at one place; doses of different antigens are never added together */
+export type PlaceItem = { itemId: string; onHand: number; expiring: number; used: number; usedBefore: number };
+
 export type PlaceRow = {
-  loc: Location; own: boolean; onHand: number; out: number; expiring: number; used: number; usedBefore: number; notReported: number;
+  loc: Location; own: boolean;
+  /** one entry per antigen, in catalogue order */
+  items: PlaceItem[];
+  /** antigens at zero */
+  out: number;
+  /** antigens with doses expiring within 60 days */
+  expiring: number;
+  notReported: number;
 };
 
-/** the health of one place: stock now, antigens at zero, doses close to expiry, use in the range, missing usage today */
+/** the health of one place, per antigen: stock now, doses close to expiry, use in the range; plus missing usage today */
 export function placeRow(p: { loc: Location; own: boolean; stores: Set<string> }, span: Span, prev: Span): PlaceRow {
-  const doses = new Map<string, number>(antigens.map((a) => [a.id, 0]));
-  let expiring = 0;
+  const byItem = new Map<string, PlaceItem>(
+    antigens.map((a) => [
+      a.id,
+      {
+        itemId: a.id,
+        onHand: 0,
+        expiring: 0,
+        used: flowTotal({ stores: p.stores, rootId: p.loc.id, metric: "used", itemId: a.id, span }),
+        usedBefore: flowTotal({ stores: p.stores, rootId: p.loc.id, metric: "used", itemId: a.id, span: prev }),
+      },
+    ]),
+  );
   for (const b of balances) {
     if (!p.stores.has(b.storeId) || b.doses <= 0) continue;
     const bt = batchById(b.batchId);
-    if (!doses.has(bt.itemId)) continue;
+    const it = byItem.get(bt.itemId);
+    if (!it) continue;
     const d = daysUntil(bt.expiry);
     if (d <= 0) continue;
-    doses.set(bt.itemId, doses.get(bt.itemId)! + b.doses);
-    if (d <= 60) expiring += b.doses;
+    it.onHand += b.doses;
+    if (d <= 60) it.expiring += b.doses;
   }
+  const items = [...byItem.values()];
   const missing = new Set(facilitiesMissingUsage);
   return {
     loc: p.loc,
     own: p.own,
-    onHand: [...doses.values()].reduce((s, n) => s + n, 0),
-    out: [...doses.values()].filter((n) => n === 0).length,
-    expiring,
-    used: flowTotal({ stores: p.stores, rootId: p.loc.id, metric: "used", span }),
-    usedBefore: flowTotal({ stores: p.stores, rootId: p.loc.id, metric: "used", span: prev }),
+    items,
+    out: items.filter((i) => i.onHand === 0).length,
+    expiring: items.filter((i) => i.expiring > 0).length,
     notReported: [...p.stores].filter((id) => missing.has(id)).length,
   };
 }

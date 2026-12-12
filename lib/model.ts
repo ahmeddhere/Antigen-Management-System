@@ -126,8 +126,11 @@ export type AuditRow = {
 /** one day's ledger total for a place, item and movement (qty always positive) */
 export type Flow = {
   day: string; period: string; locId: string; itemId: string;
-  movement: "RECEIVED" | "TRANSFER_IN" | "REDIST_IN" | "USED" | "OPEN_VIAL_WASTE" | "WASTAGE";
+  movement: "RECEIVED" | "TRANSFER_IN" | "REDIST_IN" | "TRANSFER_OUT" | "REDIST_OUT" | "USED" | "OPEN_VIAL_WASTE" | "WASTAGE" | "ADJUSTMENT";
+  /** size of the movement, always positive */
   qty: number;
+  /** signed change to the store's stock: in is positive, out negative (an adjustment can be either) */
+  net: number;
 };
 /** period is YYYY-MM, month is its short name */
 export type TrendRow = { period: string; month: string; received: number; used: number };
