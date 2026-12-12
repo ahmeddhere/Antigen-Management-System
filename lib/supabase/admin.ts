@@ -21,6 +21,6 @@ export async function callerAdmin(): Promise<{ id: string } | { error: string; s
   } = await sb.auth.getUser();
   if (!user) return { error: "UNAUTHENTICATED", status: 401 };
   const { data: me } = await supabaseService().from("profiles").select("role, is_active").eq("id", user.id).maybeSingle();
-  if (!me || !me.is_active || me.role !== "ADMIN") return { error: "FORBIDDEN", status: 403 };
+  if (!me || !me.is_active || !["ADMIN", "REGION"].includes(me.role)) return { error: "FORBIDDEN", status: 403 };
   return { id: user.id };
 }
