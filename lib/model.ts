@@ -58,6 +58,17 @@ export type Transfer = {
   lines: Line[];
 };
 
+/** stock taken in from outside the system (UNICEF, MoH, ...) at one store; only what came in */
+export type Receipt = {
+  id: string;
+  ref: string;
+  locId: string;
+  source: string;
+  at: string;
+  by: string;
+  lines: { itemId: string; batchId: string; vials: number }[];
+};
+
 export type RequestStatus = "PENDING" | "APPROVED" | "PARTIALLY_APPROVED" | "REJECTED" | "DISPATCHED";
 export type StockRequest = {
   id: string;
@@ -129,6 +140,7 @@ export const rules: SupplyRule[] = [];
 export const batches: Batch[] = [];
 export const balances: Balance[] = [];
 export const transfers: Transfer[] = [];
+export const receipts: Receipt[] = [];
 export const requests: StockRequest[] = [];
 export const discrepancies: Discrepancy[] = [];
 export const users: User[] = [];

@@ -89,9 +89,6 @@ export function alertsFor(loc: Location, scope: string[]): Alert[] {
       if (sum === 0) out.push({ tone: "red", kind: "stockout", title: "alert.stockout", vars: { item: it.name, place: l.name }, href: "/stock" });
     }
   }
-  for (const d of discrepanciesInScope(scope).filter((x) => x.resolution === "PENDING")) {
-    out.push({ tone: "amber", kind: "discrepancy", title: "alert.discrepancy", vars: { ref: d.transferRef, n: d.sentVials - d.receivedVials, item: itemById(d.itemId).name }, href: "/transfers?tab=discrepancies" });
-  }
   const missing = facilitiesMissingUsage.filter((id) => scope.includes(id) && id !== loc.id);
   if (missing.length && loc.level !== "FACILITY") {
     out.push({ tone: "amber", kind: "missing", title: "alert.missing", vars: { n: missing.length }, href: "/usage" });

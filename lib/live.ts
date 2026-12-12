@@ -6,8 +6,8 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   TODAY, antigens, audit, rules, balances, batches, discrepancies, facilitiesMissingUsage, items, locations, periods,
-  requests, transfers, trend, users, flows,
-  type Balance, type Batch, type Flow, type Discrepancy, type Item, type Location, type StockRequest, type SupplyRule, type Transfer, type User,
+  receipts, requests, transfers, trend, users, flows,
+  type Balance, type Batch, type Flow, type Discrepancy, type Item, type Location, type Receipt, type StockRequest, type SupplyRule, type Transfer, type User,
 } from "./model";
 
 /** screen id ("12") → database id (12), checked against what was loaded */
@@ -61,7 +61,7 @@ async function allRows(page: (from: number, to: number) => PromiseLike<{ data: u
 
 export async function loadLive(sb: SupabaseClient, me: { locationId: number }) {
   const months = lastMonths(12);
-  const [locs, its, bats, bal, txns, reqs, profs, usageToday, ledger, pers, ruls] = await Promise.all([
+  const [locs, its, bats, bal, txns, reqs, profs, usageToday, ledger, pers, ruls, rcvs] = await Promise.all([
     rows(sb.from("locations").select("id, name, parent_id, level, facility_type, ownership, is_active").order("id")),
     rows(sb.from("items").select("id, name, type, parent_id, base_unit, pack_unit, pack_size, is_active").order("id")),
     rows(sb.from("batches").select("id, item_id, lot, expiry")),
@@ -99,6 +99,16 @@ export async function loadLive(sb: SupabaseClient, me: { locationId: number }) {
     ),
     rows(sb.from("periods").select("period, status, closed_by, closed_at").order("period", { ascending: false })),
     rows(sb.from("item_accessory_rules").select("antigen_id, accessory_id, qty, per")),
+    // stock taken in from outside (Receive tab history)
+    rows(
+      sb
+        .from("stock_transactions")
+        .select("id, ref, to_location_id, source, created_at, created_by, lines:stock_transaction_lines(batch_id, vials, quantity)")
+        .eq("type", "RECEIVE")
+        .neq("status", "CANCELLED")
+        .order("created_at", { ascending: false })
+        .limit(300),
+    ),
   ]);
 
   const locCode = new Map<number, string>(locs.map((l) => [l.id as number, String(l.id)]));
@@ -194,6 +204,23 @@ export async function loadLive(sb: SupabaseClient, me: { locationId: number }) {
           };
         }),
     ),
+  );
+
+  replace<Receipt>(
+    receipts,
+    (rcvs as (Row & { lines: Row[] })[]).map((r) => ({
+      id: String(r.id),
+      ref: String(r.ref ?? `RC-${r.id}`),
+      locId: locCode.get(r.to_location_id as number)!,
+      source: (r.source as string) ?? "",
+      at: String(r.created_at ?? ""),
+      by: nameOf.get(r.created_by as string) ?? "",
+      lines: r.lines.map((l) => {
+        const itemId = batchItem.get(String(l.batch_id))!;
+        const pack = itemPack.get(itemId) ?? 1;
+        return { itemId, batchId: String(l.batch_id), vials: (l.vials as number) ?? Math.round((l.quantity as number) / pack) };
+      }),
+    })),
   );
 
   type ReqRow = Row & { lines: Row[] };
