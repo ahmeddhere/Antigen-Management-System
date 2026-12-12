@@ -93,7 +93,8 @@ export async function loadLive(sb: SupabaseClient, me: { locationId: number }) {
         .from("stock_ledger")
         .select("id, location_id, batch_id, period, tran_date, movement, qty")
         .gte("period", months[0])
-        .in("movement", ["RECEIVED", "TRANSFER_IN", "REDIST_IN", "USED", "OPEN_VIAL_WASTE", "WASTAGE"])
+        // every movement but the month's opening row, so the dashboard can rebuild the stock day by day
+        .neq("movement", "OPENING")
         .order("id")
         .range(a, b),
     ),
@@ -268,11 +269,11 @@ export async function loadLive(sb: SupabaseClient, me: { locationId: number }) {
     if (!itemId || !locId) continue;
     const day = String(r.tran_date);
     const key = `${day}|${locId}|${itemId}|${r.movement}`;
-    const f = flowMap.get(key) ?? { day, period: String(r.period), locId, itemId, movement: r.movement as Flow["movement"], qty: 0 };
-    f.qty += r.qty as number;
+    const f = flowMap.get(key) ?? { day, period: String(r.period), locId, itemId, movement: r.movement as Flow["movement"], qty: 0, net: 0 };
+    f.net += r.qty as number;
     flowMap.set(key, f);
   }
-  replace<Flow>(flows, [...flowMap.values()].map((f) => ({ ...f, qty: Math.abs(f.qty) })));
+  replace<Flow>(flows, [...flowMap.values()].map((f) => ({ ...f, qty: Math.abs(f.net) })));
 
   // received and used at the user's own store only, last 12 months (dashboard compares periods)
   const byMonth = new Map(months.map((m) => [m, { received: 0, used: 0 }]));

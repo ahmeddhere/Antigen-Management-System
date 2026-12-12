@@ -2,23 +2,22 @@
 import { useMemo, useState, type CSSProperties } from "react";
 import Link from "next/link";
 import {
-  AlertTriangle, ArrowRight, CircleSlash, ClipboardCheck, Clock, Inbox,
+  AlertTriangle, ArrowRight, CalendarDays, CircleSlash, ClipboardCheck, Clock, Inbox,
   PackageCheck, Search, Send, Truck,
 } from "lucide-react";
 import { useSession } from "@/lib/session";
 import { useT } from "@/lib/i18n";
-import { useStored } from "@/lib/store";
 import { alertsFor, inTransit, incomingFor, nearestExpiry, requestsToApprove, totalsByItem, type Alert } from "@/lib/data";
-import { TODAY, itemById, locById, placeKind, transfers, type Transfer } from "@/lib/model";
-import { date, num } from "@/lib/format";
-import { delta, localDay, parseRange, previousRange, within, type DateRange } from "@/lib/range";
+import { TODAY, antigens, itemById, locById, placeKind, transfers, type Transfer } from "@/lib/model";
+import { date, monthLabel, num } from "@/lib/format";
+import { delta, localDay, sameDaysLastMonth, thisMonth, within } from "@/lib/range";
 import { placeRow, placesUnder } from "@/lib/dash";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { DateRangePicker, rangeText } from "./date-range-picker";
+import { rangeText } from "./date-range-picker";
 import { DashSummary } from "./dash-summary";
 import { EmptyState, Qty, StatusBadge, type Tone } from "./common";
 import { VVM } from "./vvm";
@@ -41,11 +40,9 @@ export default function DashboardScreen() {
   const [tabRaw, setTab] = useState<Tab | null>(null);
   const [q, setQ] = useState("");
   const { filters, setFilters, pass } = useFilters();
-  const [rawRange, , writeRange] = useStored("epi.dashRange");
-  const range = useMemo(() => parseRange(rawRange), [rawRange]);
+  // the dashboard always covers the current month so far (1st to today); there is no range to pick
+  const range = useMemo(() => thisMonth(), []);
   if (!user || !location) return null;
-
-  const setRange = (r: DateRange) => writeRange(JSON.stringify(r.preset === "custom" ? r : { preset: r.preset }));
 
   const isFacility = location.level === "FACILITY";
   // overview of every place in view: a facility sees its own store, a DCC or the region every store under it
@@ -62,8 +59,8 @@ export default function DashboardScreen() {
   const hour = new Date().getHours();
   const hello = hour < 12 ? t("dash.morning") : hour < 17 ? t("dash.afternoon") : t("dash.evening");
 
-  // ---------- figures for the chosen range ----------
-  const prev = previousRange(range);
+  // ---------- figures for this month, compared with the same days of last month ----------
+  const prev = sameDaysLastMonth(range);
   const dosesOf = (tr: Transfer) => tr.lines.reduce((s, l) => s + l.vials * itemById(l.itemId).packSize, 0);
 
   // one row per place directly under this one (plus its own store), worst first
@@ -135,7 +132,7 @@ export default function DashboardScreen() {
   const FirstIcon = tasks[0]?.icon;
   return (
     <div className="space-y-6">
-      {/* header: greeting and place left; the range picker right (data updates live, no refresh needed) */}
+      {/* header: greeting and place left; the month shown right (data updates live, no refresh needed) */}
       <div className={cn(enter, "flex flex-wrap items-end justify-between gap-4")}>
         <div className="min-w-0 space-y-1">
           <h1 className="text-[28px] leading-tight font-semibold tracking-tight text-pretty">
@@ -147,7 +144,10 @@ export default function DashboardScreen() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <DateRangePicker value={range} onChange={setRange} />
+          <span className="inline-flex h-9 items-center gap-2 rounded-full border bg-card px-4 text-sm font-medium shadow-xs" title={rangeText(range)}>
+            <CalendarDays className="size-4 text-muted-foreground" aria-hidden />
+            {monthLabel(range.from.slice(0, 7))}
+          </span>
           {tasks[0] && FirstIcon && (
             <Button asChild className="h-9 rounded-full px-4 shadow-sm">
               <Link href={tasks[0].href}>
@@ -248,30 +248,52 @@ export default function DashboardScreen() {
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
                   <TableHead>{t("col.place")}</TableHead>
-                  <TableHead>{t("col.onHand")}</TableHead>
+                  {/* one column per antigen: on hand, then used in the range — never a total across antigens */}
+                  {antigens.map((a) => (
+                    <TableHead key={a.id} title={t("dash.placeCellHint")}>{a.name}</TableHead>
+                  ))}
                   <TableHead className="hidden md:table-cell">{t("col.expiringSoon")}</TableHead>
-                  <TableHead>{t("col.usedRange")}</TableHead>
                   <TableHead className="hidden lg:table-cell">{t("col.reporting")}</TableHead>
                   <TableHead>{t("col.status")}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {page.map((r) => {
-                  const change = delta(r.used, r.usedBefore);
+                  const expiringItems = r.items.filter((i) => i.expiring > 0);
                   return (
                     <TableRow key={r.loc.id} className="h-14">
                       <TableCell>
                         <p className="font-medium">{r.own ? t("dash.ownStore", { name: r.loc.name }) : r.loc.name}</p>
                         <p className="text-xs text-muted-foreground">{placeKind(t, r.loc)}</p>
                       </TableCell>
-                      <TableCell className="font-medium tabular">{num(r.onHand)}</TableCell>
-                      <TableCell className={cn("hidden tabular md:table-cell", r.expiring ? "text-warning" : "text-muted-foreground")}>{r.expiring ? num(r.expiring) : "—"}</TableCell>
-                      <TableCell className="tabular">
-                        <span className="font-medium">{num(r.used)}</span>
-                        {change !== null && Math.abs(change) >= 0.05 && (
-                          <span className={cn("ml-1.5 text-xs", change > 0 ? "text-success" : "text-destructive")}>
-                            {change > 0 ? "▲" : "▼"} {Math.abs(change).toFixed(0)}%
-                          </span>
+                      {r.items.map((i) => {
+                        const change = delta(i.used, i.usedBefore);
+                        return (
+                          <TableCell key={i.itemId} className="tabular">
+                            <p className={cn("font-medium", i.onHand === 0 && "text-destructive")}>{num(i.onHand)}</p>
+                            <p className="text-xs whitespace-nowrap text-muted-foreground">
+                              {t("dash.usedShort", { n: num(i.used) })}
+                              {change !== null && Math.abs(change) >= 0.05 && (
+                                <span className={cn("ml-1", change > 0 ? "text-success" : "text-destructive")}>
+                                  {change > 0 ? "▲" : "▼"} {Math.abs(change).toFixed(0)}%
+                                </span>
+                              )}
+                            </p>
+                          </TableCell>
+                        );
+                      })}
+                      {/* which antigens have doses close to expiry, each with its own count */}
+                      <TableCell className="hidden md:table-cell">
+                        {expiringItems.length === 0 ? (
+                          <span className="text-muted-foreground">—</span>
+                        ) : (
+                          <ul className="space-y-0.5 text-xs">
+                            {expiringItems.map((i) => (
+                              <li key={i.itemId} className="whitespace-nowrap text-warning">
+                                {itemById(i.itemId).name} <span className="tabular">{num(i.expiring)}</span>
+                              </li>
+                            ))}
+                          </ul>
                         )}
                       </TableCell>
                       <TableCell className="hidden lg:table-cell">
