@@ -1,5 +1,5 @@
 // Account operations that need the Supabase Auth admin API: create, change email, set password, delete.
-// Administrators only. Profile fields (name, role, place, permissions, active) use rpc_profile_update.
+// Administrators and the region store only. Profile fields (name, role, place, permissions, active) use rpc_profile_update.
 import { NextResponse } from "next/server";
 import { callerAdmin, supabaseService } from "@/lib/supabase/admin";
 

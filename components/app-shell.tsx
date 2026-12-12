@@ -252,6 +252,7 @@ const TITLES: Record<string, string> = {
   "/": "nav.dashboard",
   "/stock": "nav.stock",
   "/transfers": "nav.transfers",
+  "/distribution": "nav.distribution",
   "/usage": "nav.usage",
   "/reports": "nav.reports",
   "/admin/locations": "nav.locations",

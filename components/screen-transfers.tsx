@@ -1,7 +1,7 @@
 "use client";
 import { useSearchParams } from "next/navigation";
 import { useState, type CSSProperties, type ReactNode } from "react";
-import { ArrowRightLeft, Check, Inbox, Loader2, PackageCheck, Plus, Scale, Search, Send, Trash2, X } from "lucide-react";
+import { ArrowRightLeft, Check, Inbox, Loader2, PackageCheck, Pencil, Plus, Search, Send, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { itemDb, locDb } from "@/lib/live";
@@ -10,11 +10,11 @@ import { readStored, writeStored } from "@/lib/store";
 import { useSession } from "@/lib/session";
 import { useT } from "@/lib/i18n";
 import {
-  discrepanciesInScope, fefoLot, incomingFor, lotsOf, myRequests, requestsToApprove, sendTargets, transfersInScope,
+  fefoLot, incomingFor, lotsOf, myRequests, requestsToApprove, sendTargets, transfersInScope,
 } from "@/lib/data";
 import {
-  regionId, antigens, batchById, batches, childrenOf, daysUntil, followTotals, isTiedDiluent, itemById, items, locById, placeKind, TODAY,
-  type Discrepancy, type StockRequest, type Transfer,
+  regionId, antigens, batchById, batches, childrenOf, daysUntil, followTotals, isTiedDiluent, itemById, items, locById, placeKind, receipts, transfers, TODAY,
+  type Receipt, type StockRequest, type Transfer,
 } from "@/lib/model";
 import { date, dateTime, num } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -30,13 +30,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { EmptyState, FieldError, PageHeader, StatusBadge, VialDoseInput, toCount, type Tone } from "./common";
-import { FilterMenu, Paged, optionsOf, useFilters, type FilterGroup } from "./data-table";
+import { ActionsHead, FilterMenu, Paged, RowAction, RowActions, optionsOf, useFilters, type FilterGroup } from "./data-table";
+import { AllRequestsCard, DeleteDialog, EditReceiptDialog, EditTransferDialog } from "./manage-dialogs";
 import { VVM } from "./vvm";
 
-type Tab = "incoming" | "requests" | "send" | "distribution" | "receive" | "discrepancies" | "history";
+type Tab = "incoming" | "requests" | "send" | "receive" | "history";
 
 export default function TransfersScreen() {
-  const { location, can, scope } = useSession();
+  const { location, can } = useSession();
   const { t } = useT();
   const params = useSearchParams();
   const [confirmed, setConfirmed] = useState<string[]>([]);
@@ -46,15 +47,12 @@ export default function TransfersScreen() {
   const isRegion = location.id === regionId();
   const incoming = incomingFor(location.id).filter((x) => !confirmed.includes(x.id));
   const approvals = requestsToApprove(location.id);
-  const discs = discrepanciesInScope(scope).filter((d) => d.resolution === "PENDING");
 
   const tabs: { id: Tab; label: string; count?: number; show: boolean }[] = [
     { id: "incoming", label: t("tr.incoming"), count: incoming.length, show: !isRegion },
     { id: "requests", label: t("tr.requests"), count: approvals.length, show: true },
     { id: "send", label: t("tr.send"), show: can("transfer.create") },
-    { id: "distribution", label: t("tr.distribution"), show: can("distribution.create") },
     { id: "receive", label: t("tr.receive"), show: can("receive.create") },
-    { id: "discrepancies", label: t("tr.discrepancies"), count: discs.length, show: true },
     { id: "history", label: t("tr.history"), show: true },
   ];
   const visible = tabs.filter((x) => x.show);
@@ -74,12 +72,10 @@ export default function TransfersScreen() {
             ))}
           </TabsList>
         </div>
-        <TabsContent value="incoming"><Incoming list={incoming} onConfirm={(id) => setConfirmed((c) => [...c, id])} /></TabsContent>
+        <TabsContent value="incoming"><IncomingTab list={incoming} onConfirm={(id) => setConfirmed((c) => [...c, id])} /></TabsContent>
         <TabsContent value="requests"><Requests /></TabsContent>
-        <TabsContent value="send"><SendForm /></TabsContent>
-        <TabsContent value="distribution"><Distribution /></TabsContent>
-        <TabsContent value="receive"><Receive /></TabsContent>
-        <TabsContent value="discrepancies"><Discrepancies /></TabsContent>
+        <TabsContent value="send"><SendTab /></TabsContent>
+        <TabsContent value="receive"><ReceiveTab /></TabsContent>
         <TabsContent value="history"><History /></TabsContent>
       </Tabs>
     </div>
@@ -151,10 +147,7 @@ function ConfirmDialog({ tr, onClose, onDone }: { tr: Transfer; onClose: () => v
   const { t } = useT();
   const { reload } = useSession();
   const [busy, setBusy] = useState(false);
-  const [got, setGot] = useState<number[]>(tr.lines.map((l) => l.vials));
-  const [reason, setReason] = useState<Record<number, string>>({});
-  const short = tr.lines.reduce((s, l, i) => s + Math.max(l.vials - got[i], 0), 0);
-  const invalid = got.some((g, i) => g > tr.lines[i].vials) || tr.lines.some((l, i) => got[i] < l.vials && !reason[i]);
+  // the receiver only accepts: every line is taken in full, the sent quantity cannot be changed here
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
@@ -162,61 +155,46 @@ function ConfirmDialog({ tr, onClose, onDone }: { tr: Transfer; onClose: () => v
           <DialogTitle>{t("in.confirmTitle", { ref: tr.ref })}</DialogTitle>
           <DialogDescription>{t("in.confirmSub")}</DialogDescription>
         </DialogHeader>
-        <div className="grid gap-2">
+        <ul className="divide-y rounded-lg border">
           {tr.lines.map((l, i) => {
             const it = itemById(l.itemId);
-            const diff = l.vials - got[i];
             return (
-              <div key={i} className={cn("rounded-lg border p-3 transition-colors", diff > 0 && "border-warning/40 bg-warning-soft/40")}>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="font-medium">{it.name}</p>
-                    <p className="text-xs text-muted-foreground"><span className="font-mono">{batchById(l.batchId).lot}</span> · {t("in.sent", { n: num(l.vials) })}</p>
-                  </div>
-                  <VialDoseInput itemId={l.itemId} value={got[i]} max={l.vials} label={t("in.received")} onChange={(v) => setGot((g) => g.map((x, j) => (j === i ? v : x)))} />
+              <li key={i} className="flex flex-wrap items-center justify-between gap-3 p-3">
+                <div>
+                  <p className="font-medium">{it.name}</p>
+                  <p className="font-mono text-xs text-muted-foreground">{batchById(l.batchId).lot}</p>
                 </div>
-                {got[i] > l.vials && <FieldError className="mt-2">{t("val.overStock", { n: num(l.vials) })}</FieldError>}
-                {diff > 0 && (
-                  <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-warning/30 pt-3">
-                    <StatusBadge tone="warning">{t("in.missing", { n: diff })}</StatusBadge>
-                    <Select value={reason[i] ?? ""} onValueChange={(v) => setReason((r) => ({ ...r, [i]: v }))}>
-                      <SelectTrigger className="w-48" aria-label={t("in.reason")} aria-invalid={!reason[i] || undefined}><SelectValue placeholder={t("in.reason")} /></SelectTrigger>
-                      <SelectContent>
-                        {(["MISSING", "DAMAGED", "WRONG_ITEM", "OTHER"] as const).map((x) => <SelectItem key={x} value={x}>{t(`disc.${x}`)}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                    {!reason[i] && <FieldError>{t("val.reasonPick")}</FieldError>}
-                  </div>
-                )}
-              </div>
+                <div className="text-right">
+                  <p className="font-medium tabular">{t("in.sent", { n: num(l.vials) })}</p>
+                  <p className="text-xs text-muted-foreground tabular">{num(l.vials * it.packSize)} {t("col.doses").toLowerCase()}</p>
+                </div>
+              </li>
             );
           })}
-        </div>
-        {short > 0 && <p className="text-sm text-muted-foreground">{t("in.gapNote")}</p>}
+        </ul>
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>{t("action.cancel")}</Button>
           <Button
-            disabled={invalid || busy}
+            disabled={busy}
             onClick={async () => {
               setBusy(true);
               const { error } = await supabaseBrowser().rpc("rpc_confirm", {
                 p_txn: Number(tr.id),
-                p_lines: tr.lines.map((l, i) => ({
+                p_lines: tr.lines.map((l) => ({
                   line_id: l.lineId,
-                  received_quantity: got[i] * itemById(l.itemId).packSize,
-                  reason: got[i] < l.vials ? reason[i] : null,
+                  received_quantity: l.vials * itemById(l.itemId).packSize,
+                  reason: null,
                 })),
               });
               setBusy(false);
               if (error) return toast.error(errText(t, error));
-              if (short) toast.warning(t("in.doneShort", { n: short }));
-              else toast.success(t("in.done"));
+              toast.success(t("in.done"));
               onDone();
               await reload();
             }}
           >
             {busy && <Loader2 className="animate-spin" />}
-            {short ? t("in.confirmWithGap") : t("in.confirmAll")}
+            {t("in.confirmAll")}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -281,6 +259,8 @@ function Requests() {
         </Card>
       )}
 
+      {/* the region store (and admin) has no place above it to ask, so its own-requests list is hidden */}
+      {(canAsk || mineAll.length > 0) && (
       <Card className="gap-0 pb-0">
         <CardHeader className="border-b pb-4">
           <CardTitle>{t("rq.mine")}</CardTitle>
@@ -320,6 +300,7 @@ function Requests() {
           )}</Paged>
         )}
       </Card>
+      )}
 
       {review && (
         <ReviewDialog
@@ -333,6 +314,8 @@ function Requests() {
           }}
         />
       )}
+      {/* administrator and region store: every request in their area, with edit and delete */}
+      {can("request.edit") && <AllRequestsCard />}
       <NewRequestDialog open={creating} onClose={() => setCreating(false)} />
     </div>
   );
@@ -644,7 +627,7 @@ function FollowLabel({ name, from, changed, onReset }: { name: string; from: str
   );
 }
 
-function SendForm() {
+function SendForm({ onDone }: { onDone?: () => void }) {
   const { location, can, reload } = useSession();
   const { t } = useT();
   const [busy, setBusy] = useState(false);
@@ -743,11 +726,12 @@ function SendForm() {
     toast.success(t("send.done", { place: locById(toId).name }));
     reset();
     setRequestId("");
+    onDone?.();
     await reload();
   }
 
   return (
-    <Card className="gap-0 py-0">
+    <div>
       <FormFields>
         {can("transfer.redistribute") && (
           <div className="sm:col-span-2 lg:col-span-3">
@@ -859,11 +843,24 @@ function SendForm() {
           {t(mode === "normal" ? "send.dispatch" : "send.dispatchRedist")}
         </Button>
       </FormFooter>
-    </Card>
+    </div>
   );
 }
 
 /* ---------------- Monthly distribution (Region) ---------------- */
+/** its own page in the sidebar (/distribution); it shares the form helpers of this file */
+export function DistributionScreen() {
+  const { location } = useSession();
+  const { t } = useT();
+  if (!location) return null;
+  return (
+    <div>
+      <PageHeader title={t("dist.title")} description={t("dist.sub")} />
+      <Distribution />
+    </div>
+  );
+}
+
 const DIST_DRAFT = "epi.dist.draft";
 type Grid = Record<string, Record<string, number>>;
 /** the grid and the typed-over numbers kept on this device by "Save draft" until they are sent */
@@ -1081,7 +1078,7 @@ function Distribution() {
 type RcvLine = { itemId: string; lot: string; expiry: string; vials: number };
 const blankRcv = (): RcvLine => ({ itemId: "", lot: "", expiry: "", vials: 0 });
 
-function Receive() {
+function Receive({ onDone }: { onDone?: () => void }) {
   const { t } = useT();
   const { reload } = useSession();
   const [busy, setBusy] = useState(false);
@@ -1124,11 +1121,12 @@ function Receive() {
     if (error) return toast.error(errText(t, error));
     toast.success(t("rcv.done", { n: lines.length }));
     setLines([blankRcv()]);
+    onDone?.();
     await reload();
   }
 
   return (
-    <Card className="gap-0 py-0">
+    <div>
       <FormFields>
         <Field label={t("rcv.source")} error={started && !source ? t("val.pickSource") : undefined}>
           <Select value={source} onValueChange={setSource}>
@@ -1196,106 +1194,66 @@ function Receive() {
           {t("rcv.submit")}
         </Button>
       </FormFooter>
-    </Card>
+    </div>
   );
 }
 
-/* ---------------- Discrepancies ---------------- */
-function Discrepancies() {
-  const { scope, location, reload } = useSession();
-  const { t } = useT();
-  const [res, setRes] = useState<Record<string, Discrepancy["resolution"]>>({});
-  const { filters, setFilters, pass } = useFilters();
-  const all = discrepanciesInScope(scope);
-  if (!location) return null;
-  if (all.length === 0) return <Card><EmptyState icon={Scale} title={t("disc.emptyTitle")} description={t("disc.emptySub")} /></Card>;
-  const resOf = (d: Discrepancy) => res[d.id] ?? d.resolution;
-  const list = all.filter((d) => pass("resolution", resOf(d)) && pass("reason", d.reason) && pass("item", d.itemId));
-  const groups: FilterGroup[] = [
-    { id: "resolution", label: t("disc.resolution"), options: optionsOf(all, resOf, (v) => t(`disc.res.${v}`), ["PENDING", "RETURNED_TO_SENDER", "FOUND", "LOST"]) },
-    { id: "reason", label: t("in.reason"), options: optionsOf(all, (d) => d.reason, (v) => t(`disc.${v}`), ["MISSING", "DAMAGED", "WRONG_ITEM", "OTHER"]) },
-    { id: "item", label: t("filter.item"), options: optionsOf(all, (d) => d.itemId, (v) => itemById(v).name) },
-  ];
-  return (
-    <Card className="gap-0 py-0">
-      <div className="flex border-b p-3 sm:px-4">
-        <FilterMenu groups={groups} value={filters} onChange={setFilters} />
-      </div>
-      {list.length === 0 ? (
-        <EmptyState icon={Search} title={t("table.noMatch")} />
-      ) : (
-      <Paged rows={list}>{(page) => (
-      <Table>
-        <TableHeader>
-          <TableRow className="hover:bg-transparent">
-            <TableHead>{t("col.ref")}</TableHead>
-            <TableHead>{t("col.route")}</TableHead>
-            <TableHead>{t("col.item")}</TableHead>
-            <TableHead>{t("disc.gap")}</TableHead>
-            <TableHead>{t("in.reason")}</TableHead>
-            <TableHead>{t("disc.resolution")}</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {page.map((d) => {
-            const r = res[d.id] ?? d.resolution;
-            const canResolve = d.fromId === location.id || location.id === regionId();
-            return (
-              <TableRow key={d.id}>
-                <TableCell className="font-mono text-xs">{d.transferRef}</TableCell>
-                <TableCell className="text-muted-foreground"><span className="text-foreground">{locById(d.fromId).name}</span> → <span className="text-foreground">{locById(d.toId).name}</span></TableCell>
-                <TableCell className="whitespace-nowrap">{itemById(d.itemId).name} <span className="font-mono text-xs text-muted-foreground">{d.lot}</span></TableCell>
-                <TableCell>{d.sentVials - d.receivedVials}<span className="text-muted-foreground"> / {d.sentVials}</span></TableCell>
-                <TableCell>{t(`disc.${d.reason}`)}</TableCell>
-                <TableCell>
-                  {r === "PENDING" && canResolve ? (
-                    <Select
-                      onValueChange={async (v) => {
-                        const dbValue = v === "RETURNED_TO_SENDER" ? "RETURNED" : v;
-                        const { error } = await supabaseBrowser().rpc("rpc_resolve_discrepancy", { p_line: Number(d.id), p_resolution: dbValue });
-                        if (error) return toast.error(errText(t, error));
-                        setRes((x) => ({ ...x, [d.id]: v as Discrepancy["resolution"] }));
-                        toast.success(t("disc.resolved", { ref: d.transferRef, r: t(`disc.res.${v}`) }));
-                        await reload();
-                      }}
-                    >
-                      <SelectTrigger className="w-48" aria-label={t("disc.resolution")}><SelectValue placeholder={t("disc.resolve")} /></SelectTrigger>
-                      <SelectContent>
-                        {(["RETURNED_TO_SENDER", "FOUND", "LOST"] as const).map((x) => <SelectItem key={x} value={x}>{t(`disc.res.${x}`)}</SelectItem>)}
-                      </SelectContent>
-                    </Select>
-                  ) : (
-                    <StatusBadge tone={r === "PENDING" ? "warning" : r === "LOST" ? "danger" : "success"}>{t(`disc.res.${r}`)}</StatusBadge>
-                  )}
-                </TableCell>
-              </TableRow>
-            );
-          })}
-        </TableBody>
-      </Table>
-      )}</Paged>
-      )}
-    </Card>
-  );
-}
-
-/* ---------------- History ---------------- */
+/* ---------------- History tables ---------------- */
 const trTone: Record<Transfer["status"], Tone> = { DISPATCHED: "warning", RECEIVED: "success", RECEIVED_WITH_DISCREPANCY: "danger" };
-function History() {
-  const { scope } = useSession();
+const vialsOf = (lines: { vials: number }[]) => lines.reduce((s, l) => s + l.vials, 0);
+const itemNames = (lines: { itemId: string }[]) => [...new Set(lines.map((l) => itemById(l.itemId).name))].join(", ");
+
+/** A pop-up form, the same way every "New ..." button in the app opens its form */
+function FormDialog({ open, onClose, title, description, children }: { open: boolean; onClose: () => void; title: string; description?: string; children: ReactNode }) {
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[92dvh] gap-0 overflow-y-auto bg-card p-0 sm:max-w-5xl">
+        <DialogHeader className="border-b p-4 pr-12 sm:px-6">
+          <DialogTitle>{title}</DialogTitle>
+          {description && <DialogDescription>{description}</DialogDescription>}
+        </DialogHeader>
+        {children}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** search box + filters + the "New ..." button, above every history table */
+function Toolbar({ q, setQ, placeholder, filters, action }: { q: string; setQ: (v: string) => void; placeholder: string; filters: ReactNode; action?: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-b p-3 sm:px-4">
+      <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
+        <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={placeholder} aria-label={placeholder} className="pl-8" />
+      </div>
+      {filters}
+      {action && <div className="ml-auto">{action}</div>}
+    </div>
+  );
+}
+
+/** transfers as a searchable, filterable, paged table; used by Incoming, Send and History */
+function TransferTable({ all, emptyTitle, action, dateCol = "sent" }: { all: Transfer[]; emptyTitle: string; action?: ReactNode; dateCol?: "sent" | "received" }) {
   const { t } = useT();
+  const { can } = useSession();
+  const manage = can("transaction.edit");
+  const [editing, setEditing] = useState<Transfer | null>(null);
+  const [deleting, setDeleting] = useState<Transfer | null>(null);
   const [q, setQ] = useState("");
   const { filters, setFilters, pass } = useFilters();
-  const all = transfersInScope(scope).sort((a, b) => b.dispatchedAt.localeCompare(a.dispatchedAt));
+  const dateOf = (tr: Transfer) => (dateCol === "received" ? (tr.receivedAt ?? tr.dispatchedAt) : tr.dispatchedAt);
+  const sorted = [...all].sort((a, b) => dateOf(b).localeCompare(dateOf(a)));
   const needle = q.trim().toLowerCase();
-  const list = all.filter(
+  const list = sorted.filter(
     (tr) =>
-      (!needle || [tr.ref, locById(tr.fromId).name, locById(tr.toId).name].some((s) => s.toLowerCase().includes(needle))) &&
+      (!needle || [tr.ref, locById(tr.fromId).name, locById(tr.toId).name, itemNames(tr.lines)].some((s) => s.toLowerCase().includes(needle))) &&
       pass("status", tr.status) &&
       pass("kind", tr.kind) &&
-      pass("place", [tr.fromId, tr.toId]),
+      pass("place", [tr.fromId, tr.toId]) &&
+      pass("item", tr.lines.map((l) => l.itemId)),
   );
   const places = [...new Set(all.flatMap((tr) => [tr.fromId, tr.toId]))];
+  const itemIds = [...new Set(all.flatMap((tr) => tr.lines.map((l) => l.itemId)))];
   const groups: FilterGroup[] = [
     { id: "status", label: t("filter.status"), options: optionsOf(all, (tr) => tr.status, (v) => t(`status.${v}`), ["DISPATCHED", "RECEIVED", "RECEIVED_WITH_DISCREPANCY"]) },
     { id: "kind", label: t("hist.kind"), options: optionsOf(all, (tr) => tr.kind, (v) => (v === "REDISTRIBUTION" ? t("tr.redistribution") : t("hist.kTransfer")), ["TRANSFER", "REDISTRIBUTION"]) },
@@ -1306,18 +1264,19 @@ function History() {
         .map((id) => ({ value: id, label: locById(id).name, n: all.filter((tr) => tr.fromId === id || tr.toId === id).length }))
         .sort((a, b) => a.label.localeCompare(b.label)),
     },
+    {
+      id: "item",
+      label: t("filter.item"),
+      options: itemIds
+        .map((id) => ({ value: id, label: itemById(id).name, n: all.filter((tr) => tr.lines.some((l) => l.itemId === id)).length }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    },
   ];
   return (
     <Card className="gap-0 py-0">
-      <div className="flex items-center gap-2 border-b p-3 sm:px-4">
-        <div className="relative min-w-0 flex-1 sm:w-72 sm:flex-none">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("hist.search")} aria-label={t("hist.search")} className="pl-8" />
-        </div>
-        <FilterMenu groups={groups} value={filters} onChange={setFilters} />
-      </div>
+      <Toolbar q={q} setQ={setQ} placeholder={t("hist.search")} filters={<FilterMenu groups={groups} value={filters} onChange={setFilters} />} action={action} />
       {all.length === 0 ? (
-        <EmptyState icon={Send} title={t("hist.empty")} />
+        <EmptyState icon={Send} title={emptyTitle} />
       ) : list.length === 0 ? (
         <EmptyState icon={Search} title={t("table.noMatch")} />
       ) : (
@@ -1327,9 +1286,11 @@ function History() {
           <TableRow className="hover:bg-transparent">
             <TableHead>{t("col.ref")}</TableHead>
             <TableHead>{t("col.route")}</TableHead>
-            <TableHead>{t("col.lines")}</TableHead>
-            <TableHead>{t("col.sent")}</TableHead>
+            <TableHead>{t("col.items")}</TableHead>
+            <TableHead className="text-right">{t("col.vials")}</TableHead>
+            <TableHead>{dateCol === "received" ? t("col.receivedAt") : t("col.sent")}</TableHead>
             <TableHead>{t("col.status")}</TableHead>
+            {manage && <ActionsHead />}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -1340,15 +1301,162 @@ function History() {
                 {tr.kind === "REDISTRIBUTION" && <span className="ml-2 text-xs text-muted-foreground">{t("tr.redistribution")}</span>}
               </TableCell>
               <TableCell className="text-muted-foreground"><span className="text-foreground">{locById(tr.fromId).name}</span> → <span className="text-foreground">{locById(tr.toId).name}</span></TableCell>
-              <TableCell>{tr.lines.length}</TableCell>
-              <TableCell className="whitespace-nowrap text-muted-foreground">{dateTime(tr.dispatchedAt)}</TableCell>
+              <TableCell className="max-w-64 truncate text-sm" title={itemNames(tr.lines)}>{itemNames(tr.lines)}</TableCell>
+              <TableCell className="text-right tabular">{num(vialsOf(tr.lines))}</TableCell>
+              <TableCell className="whitespace-nowrap text-muted-foreground">{dateTime(dateOf(tr))}</TableCell>
               <TableCell><StatusBadge tone={trTone[tr.status]}>{t(`status.${tr.status}`)}</StatusBadge></TableCell>
+              {manage && (
+                <TableCell>
+                  <RowActions>
+                    <RowAction label={t("action.edit")} onClick={() => setEditing(tr)}><Pencil /></RowAction>
+                    <RowAction label={t("action.delete")} danger onClick={() => setDeleting(tr)}><Trash2 /></RowAction>
+                  </RowActions>
+                </TableCell>
+              )}
             </TableRow>
           ))}
         </TableBody>
       </Table>
       )}</Paged>
       )}
+      {editing && <EditTransferDialog tr={editing} onClose={() => setEditing(null)} />}
+      {deleting && <DeleteDialog refText={deleting.ref} kind="txn" id={deleting.id} onClose={() => setDeleting(null)} />}
     </Card>
+  );
+}
+
+function History() {
+  const { scope } = useSession();
+  const { t } = useT();
+  return <TransferTable all={transfersInScope(scope)} emptyTitle={t("hist.empty")} />;
+}
+
+/** Incoming: deliveries on the way to accept, then everything this place has already received */
+function IncomingTab({ list, onConfirm }: { list: Transfer[]; onConfirm: (id: string) => void }) {
+  const { location } = useSession();
+  const { t } = useT();
+  if (!location) return null;
+  const received = transfers.filter((tr) => tr.toId === location.id && tr.status !== "DISPATCHED");
+  return (
+    <div className="grid gap-6">
+      <Incoming list={list} onConfirm={onConfirm} />
+      <section className="grid gap-3">
+        <h2 className="text-base font-semibold tracking-tight">{t("in.historyTitle")}</h2>
+        <TransferTable all={received} emptyTitle={t("in.historyEmpty")} dateCol="received" />
+      </section>
+    </div>
+  );
+}
+
+/** Send: what this place has sent (and moved between the places under it), with a pop-up form for a new one */
+function SendTab() {
+  const { location } = useSession();
+  const { t } = useT();
+  const [open, setOpen] = useState(false);
+  if (!location) return null;
+  const mine = new Set(childrenOf(location.id).map((c) => c.id));
+  const sent = transfers.filter((tr) => tr.fromId === location.id || (tr.kind === "REDISTRIBUTION" && mine.has(tr.fromId) && mine.has(tr.toId)));
+  return (
+    <>
+      <TransferTable all={sent} emptyTitle={t("send.historyEmpty")} action={<Button onClick={() => setOpen(true)}><Plus /> {t("send.new")}</Button>} />
+      <FormDialog open={open} onClose={() => setOpen(false)} title={t("send.new")} description={t("send.newSub")}>
+        <SendForm onDone={() => setOpen(false)} />
+      </FormDialog>
+    </>
+  );
+}
+
+/** Receive: only what came into this store from outside (nothing sent out is taken off), with a pop-up form */
+function ReceiveTab() {
+  const { location, can } = useSession();
+  const { t } = useT();
+  const manage = can("transaction.edit");
+  const [editing, setEditing] = useState<Receipt | null>(null);
+  const [deleting, setDeleting] = useState<Receipt | null>(null);
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState("");
+  const { filters, setFilters, pass } = useFilters();
+  if (!location) return null;
+  const all = receipts.filter((r) => r.locId === location.id).sort((a, b) => b.at.localeCompare(a.at));
+  const needle = q.trim().toLowerCase();
+  const list = all.filter(
+    (r) =>
+      (!needle || [r.ref, r.source, itemNames(r.lines), ...r.lines.map((l) => batchById(l.batchId)?.lot ?? "")].some((s) => s.toLowerCase().includes(needle))) &&
+      pass("source", r.source) &&
+      pass("item", r.lines.map((l) => l.itemId)),
+  );
+  const itemIds = [...new Set(all.flatMap((r) => r.lines.map((l) => l.itemId)))];
+  const groups: FilterGroup[] = [
+    { id: "source", label: t("rcv.source"), options: optionsOf(all, (r) => r.source, (v) => v || "—") },
+    {
+      id: "item",
+      label: t("filter.item"),
+      options: itemIds
+        .map((id) => ({ value: id, label: itemById(id).name, n: all.filter((r) => r.lines.some((l) => l.itemId === id)).length }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    },
+  ];
+  const dosesOf = (r: Receipt) => r.lines.reduce((s, l) => s + l.vials * itemById(l.itemId).packSize, 0);
+  return (
+    <>
+      <Card className="gap-0 py-0">
+        <Toolbar
+          q={q}
+          setQ={setQ}
+          placeholder={t("rcv.search")}
+          filters={<FilterMenu groups={groups} value={filters} onChange={setFilters} />}
+          action={<Button onClick={() => setOpen(true)}><Plus /> {t("rcv.new")}</Button>}
+        />
+        {all.length === 0 ? (
+          <EmptyState icon={PackageCheck} title={t("rcv.historyEmpty")} description={t("rcv.sub")} />
+        ) : list.length === 0 ? (
+          <EmptyState icon={Search} title={t("table.noMatch")} />
+        ) : (
+        <Paged rows={list}>{(page) => (
+        <Table>
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
+              <TableHead>{t("col.ref")}</TableHead>
+              <TableHead>{t("rcv.source")}</TableHead>
+              <TableHead>{t("col.items")}</TableHead>
+              <TableHead className="text-right">{t("col.vials")}</TableHead>
+              <TableHead className="text-right">{t("col.doses")}</TableHead>
+              <TableHead>{t("col.receivedAt")}</TableHead>
+              {manage && <ActionsHead />}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {page.map((r) => (
+              <TableRow key={r.id}>
+                <TableCell className="font-mono text-xs whitespace-nowrap">{r.ref}</TableCell>
+                <TableCell>{r.source || "—"}</TableCell>
+                <TableCell className="max-w-64 truncate text-sm" title={itemNames(r.lines)}>{itemNames(r.lines)}</TableCell>
+                <TableCell className="text-right tabular">{num(vialsOf(r.lines))}</TableCell>
+                <TableCell className="text-right tabular text-muted-foreground">{num(dosesOf(r))}</TableCell>
+                <TableCell className="whitespace-nowrap text-muted-foreground">
+                  {dateTime(r.at)}
+                  {r.by && <span className="block text-xs">{r.by}</span>}
+                </TableCell>
+                {manage && (
+                  <TableCell>
+                    <RowActions>
+                      <RowAction label={t("action.edit")} onClick={() => setEditing(r)}><Pencil /></RowAction>
+                      <RowAction label={t("action.delete")} danger onClick={() => setDeleting(r)}><Trash2 /></RowAction>
+                    </RowActions>
+                  </TableCell>
+                )}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+        )}</Paged>
+        )}
+      </Card>
+      <FormDialog open={open} onClose={() => setOpen(false)} title={t("rcv.new")} description={t("rcv.sub")}>
+        <Receive onDone={() => setOpen(false)} />
+      </FormDialog>
+      {editing && <EditReceiptDialog r={editing} onClose={() => setEditing(null)} />}
+      {deleting && <DeleteDialog refText={deleting.ref} kind="txn" id={deleting.id} onClose={() => setDeleting(null)} />}
+    </>
   );
 }

@@ -1,5 +1,5 @@
 "use client";
-// Administration: everything here is for the ADMIN role only, and the database enforces it again
+// Administration: for the ADMIN role and the region store, and the database enforces it again
 // (app.require_admin in every rpc_*, admin check in /api/admin/users).
 import { useState } from "react";
 import {
@@ -13,7 +13,7 @@ import { supabaseBrowser } from "@/lib/supabase/client";
 import { itemDb, locDb } from "@/lib/live";
 import { errText, thrownText } from "@/lib/errors";
 import {
-  regionId, TODAY, audit, batches, childrenOf, facilitiesMissingUsage, discrepancies, itemById, items, locById,
+  regionId, TODAY, audit, batches, childrenOf, facilitiesMissingUsage, itemById, items, locById,
   locations, periods, placeKind, roleLabel, rules, transfers, users, type Item, type ItemType, type Location, type SupplyRule, type User,
 } from "@/lib/model";
 import { date, dateTime, monthLabel } from "@/lib/format";
@@ -36,7 +36,8 @@ import { ActionsHead, FilterMenu, Paged, RowAction, RowActions, optionsOf, useFi
 type T = ReturnType<typeof useT>["t"];
 
 function useAdmin() {
-  return useSession().user?.role === "ADMIN";
+  const role = useSession().user?.role;
+  return role === "ADMIN" || role === "REGION";
 }
 function NoAccess() {
   const { t } = useT();
@@ -1028,11 +1029,9 @@ export function PeriodsScreen() {
   const open = list.filter((p) => p.status === "OPEN").map((p) => p.period).sort();
   const target = open[0] ?? current;
   const inTransit = transfers.filter((x) => x.status === "DISPATCHED").length;
-  const pendingDiff = discrepancies.filter((d) => d.resolution === "PENDING").length;
   const checks = [
     { ok: facilitiesMissingUsage.length === 0, text: t("close.missing", { n: facilitiesMissingUsage.length }) },
     { ok: inTransit === 0, text: t("close.transit", { n: inTransit }) },
-    { ok: pendingDiff === 0, text: t("close.disc", { n: pendingDiff }) },
   ];
   const month = monthLabel(target);
   return (
