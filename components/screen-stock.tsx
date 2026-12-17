@@ -63,13 +63,15 @@ function lotStatus(l: Lot, all: Lot[]): { tone: Tone; key: string } {
 
 function Lots({ storeId }: { storeId: string }) {
   const { t } = useT();
-  const { can, location } = useSession();
+  const { can, location, version } = useSession();
   // wastage is recorded at the user's own store only (rpc_wastage)
   const canWaste = can("wastage.create") && location?.id === storeId;
   const [waste, setWaste] = useState<Lot | null>(null);
   const [q, setQ] = useState("");
   const { filters, setFilters, pass } = useFilters();
-  const all = useMemo(() => lotsOf(storeId), [storeId]);
+  // version: recompute after lib/live.ts refills the collections
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const all = useMemo(() => lotsOf(storeId), [storeId, version]);
   const statusOf = (l: Lot) => lotStatus(l, all).key;
   const lots = all.filter((l) => {
     const it = itemById(l.itemId);
@@ -128,7 +130,7 @@ function Lots({ storeId }: { storeId: string }) {
                   {canWaste && (
                     <TableCell>
                       <RowActions>
-                        <RowAction label={t("waste.open")} danger onClick={() => setWaste(l)}><Trash /></RowAction>
+                        <RowAction label={t("waste.openFor", { item: itemById(l.itemId).name, lot: l.lot })} danger onClick={() => setWaste(l)}><Trash /></RowAction>
                       </RowActions>
                     </TableCell>
                   )}

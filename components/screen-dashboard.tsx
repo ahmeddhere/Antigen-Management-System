@@ -62,6 +62,7 @@ export default function DashboardScreen() {
   // ---------- figures for this month, compared with the same days of last month ----------
   const prev = sameDaysLastMonth(range);
   const dosesOf = (tr: Transfer) => tr.lines.reduce((s, l) => s + l.vials * itemById(l.itemId).packSize, 0);
+  const itemNames = (tr: Transfer) => [...new Set(tr.lines.map((l) => itemById(l.itemId).name))].join(", ");
 
   // one row per place directly under this one (plus its own store), worst first
   const placeRows = isFacility
@@ -94,9 +95,9 @@ export default function DashboardScreen() {
   const placeShown = placeRows.filter((r) => has(r.loc.name) && pass("status", placeStatus(r)) && pass("reporting", placeReport(r)));
   const stockRows = totals.filter((r) => has(r.item.name) && pass("status", stockStatus(r)));
   const alertRows = alerts.filter((a) => has(t(a.title, a.vars)) && pass("kind", a.kind));
-  const transitRows = transit.filter((tr) => has(tr.ref, locById(tr.fromId).name, locById(tr.toId).name) && pass("age", age(tr)));
+  const transitRows = transit.filter((tr) => has(tr.ref, locById(tr.fromId).name, locById(tr.toId).name, itemNames(tr)) && pass("age", age(tr)));
   const moveRows = movements.filter(
-    (tr) => has(tr.ref, locById(tr.fromId).name, locById(tr.toId).name) && pass("status", tr.status) && pass("direction", direction(tr)),
+    (tr) => has(tr.ref, locById(tr.fromId).name, locById(tr.toId).name, itemNames(tr)) && pass("status", tr.status) && pass("direction", direction(tr)),
   );
 
   const statusLabel: Record<string, string> = { out: t("stock.out"), expiring: t("dash.expiringSoon"), ok: t("dash.ok"), in: t("filter.inStock") };
@@ -263,7 +264,7 @@ export default function DashboardScreen() {
                   return (
                     <TableRow key={r.loc.id} className="h-14">
                       <TableCell>
-                        <p className="font-medium">{r.own ? t("dash.ownStore", { name: r.loc.name }) : r.loc.name}</p>
+                        <p className="font-medium" title={r.own ? t("dash.ownStore", { name: r.loc.name }) : r.loc.name}>{r.own ? t("dash.ownStore", { name: r.loc.name }) : r.loc.name}</p>
                         <p className="text-xs text-muted-foreground">{placeKind(t, r.loc)}</p>
                       </TableCell>
                       {r.items.map((i) => {
@@ -365,8 +366,9 @@ export default function DashboardScreen() {
               <Table>
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
-                    <TableHead>{t("col.ref")}</TableHead>
-                    <TableHead>{t("col.route")}</TableHead>
+                    <TableHead>{t("col.from")}</TableHead>
+                    <TableHead>{t("col.to")}</TableHead>
+                    <TableHead>{t("col.items")}</TableHead>
                     <TableHead className="hidden sm:table-cell">{t("col.doses")}</TableHead>
                     <TableHead className="hidden md:table-cell">{t("col.dispatched")}</TableHead>
                     <TableHead>{t("col.status")}</TableHead>
@@ -375,10 +377,9 @@ export default function DashboardScreen() {
                 <TableBody>
                   {page.map((tr) => (
                     <TableRow key={tr.id} className="h-14">
-                      <TableCell className="font-medium whitespace-nowrap">{tr.ref}</TableCell>
-                      <TableCell className="text-muted-foreground">
-                        <span className="text-foreground">{locById(tr.fromId).name}</span> → <span className="text-foreground">{locById(tr.toId).name}</span>
-                      </TableCell>
+                      <TableCell className="max-w-44 truncate" title={locById(tr.fromId).name}>{locById(tr.fromId).name}</TableCell>
+                      <TableCell className="max-w-44 truncate" title={locById(tr.toId).name}>{locById(tr.toId).name}</TableCell>
+                      <TableCell className="max-w-56 truncate text-sm" title={itemNames(tr)}>{itemNames(tr)}</TableCell>
                       <TableCell className="hidden tabular sm:table-cell">{num(dosesOf(tr))}</TableCell>
                       <TableCell className="hidden whitespace-nowrap text-muted-foreground tabular md:table-cell">{date(localDay(tr.dispatchedAt))}</TableCell>
                       <TableCell>
@@ -430,8 +431,9 @@ export default function DashboardScreen() {
               <Table>
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
-                    <TableHead>{t("col.ref")}</TableHead>
-                    <TableHead>{t("col.route")}</TableHead>
+                    <TableHead>{t("col.from")}</TableHead>
+                    <TableHead>{t("col.to")}</TableHead>
+                    <TableHead>{t("col.items")}</TableHead>
                     <TableHead>{t("col.sent")}</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -440,10 +442,9 @@ export default function DashboardScreen() {
                     const ago = daysOut(tr);
                     return (
                       <TableRow key={tr.id} className="h-14">
-                        <TableCell className="font-medium whitespace-nowrap">{tr.ref}</TableCell>
-                        <TableCell className="text-muted-foreground">
-                          <span className="text-foreground">{locById(tr.fromId).name}</span> → <span className="text-foreground">{locById(tr.toId).name}</span>
-                        </TableCell>
+                        <TableCell className="max-w-44 truncate" title={locById(tr.fromId).name}>{locById(tr.fromId).name}</TableCell>
+                        <TableCell className="max-w-44 truncate" title={locById(tr.toId).name}>{locById(tr.toId).name}</TableCell>
+                        <TableCell className="max-w-56 truncate text-sm" title={itemNames(tr)}>{itemNames(tr)}</TableCell>
                         <TableCell>
                           <StatusBadge tone={ago >= 3 ? "warning" : "neutral"} dot={ago >= 3}>{t("dash.daysAgo", { n: ago })}</StatusBadge>
                         </TableCell>

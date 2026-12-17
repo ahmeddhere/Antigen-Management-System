@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, CalendarClock, Check, CheckCircle2, ClipboardList, CloudOff, Loader2, Lock, Pencil, Plus, Save, Trash2 } from "lucide-react";
 import { supabaseBrowser } from "@/lib/supabase/client";
 import { itemDb, locDb } from "@/lib/live";
@@ -32,19 +32,23 @@ const blank: Row = { good: 0, openVial: 0, vvm: 0, expired: 0, broken: 0 };
 const WASTE: (keyof Row)[] = ["openVial", "vvm", "expired", "broken"];
 
 export default function UsageScreen() {
-  const { location } = useSession();
+  const { location, can } = useSession();
   const { t } = useT();
   if (!location) return null;
   if (location.level === "FACILITY") return <UsageForm facility={location} />;
+  // a DCC also uses vaccines from its own store and enters that usage every day
+  const own = location.level === "DCC" && can("usage.create");
 
   return (
     <div>
       <PageHeader title={t("use.titleDcc")} description={t("use.subDcc", { date: date(TODAY) })} />
-      <Tabs defaultValue="today">
+      <Tabs defaultValue={own ? "mine" : "today"}>
         <TabsList className="mb-5">
+          {own && <TabsTrigger value="mine">{t("use.tabMine")}</TabsTrigger>}
           <TabsTrigger value="today">{t("use.tabToday")}</TabsTrigger>
           <TabsTrigger value="late">{t("use.tabLate")}</TabsTrigger>
         </TabsList>
+        {own && <TabsContent value="mine"><UsageForm facility={location} embedded /></TabsContent>}
         <TabsContent value="today"><TodayAcross root={location} /></TabsContent>
         <TabsContent value="late"><LateEntry dcc={location} /></TabsContent>
       </Tabs>
@@ -109,14 +113,14 @@ function TodayAcross({ root }: { root: Location }) {
 
 function LateEntry({ dcc }: { dcc: Location }) {
   const { t } = useT();
-  const { can } = useSession();
+  const { can, version: dataVersion } = useSession();
   const facilities = childrenOf(dcc.id).filter((f) => f.level === "FACILITY" && f.active);
   const [fid, setFid] = useState(facilities.length === 1 ? facilities[0].id : "");
   const [day, setDay] = useState("");
-  // the 30 days before today (Mogadishu), newest first
+  // today and the 30 days before it (Mogadishu), newest first
   const allDays = useMemo(() => {
     const base = Date.parse(TODAY);
-    return Array.from({ length: 30 }, (_, i) => new Date(base - (i + 1) * 86_400_000).toISOString().slice(0, 10));
+    return Array.from({ length: 31 }, (_, i) => new Date(base - i * 86_400_000).toISOString().slice(0, 10));
   }, []);
   // months already closed: the database rejects usage in them, so they are not offered
   const [closed, setClosed] = useState<string[] | null>(null);
@@ -138,8 +142,9 @@ function LateEntry({ dcc }: { dcc: Location }) {
     return () => {
       alive = false;
     };
+    // dataVersion: a month closed or reopened elsewhere arrives with the next data reload
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [dataVersion]);
 
   const days = useMemo(() => (closed ? allDays.filter((d) => !closed.includes(d.slice(0, 7))) : []), [allDays, closed]);
 
@@ -152,7 +157,7 @@ function LateEntry({ dcc }: { dcc: Location }) {
       .eq("type", "USAGE")
       .eq("from_location_id", locDb(fid))
       .gte("tran_date", days[days.length - 1])
-      .lt("tran_date", TODAY)
+      .lte("tran_date", TODAY)
       .neq("status", "CANCELLED")
       .then(({ data, error }) => {
         if (!alive) return;
@@ -166,7 +171,7 @@ function LateEntry({ dcc }: { dcc: Location }) {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fid, days, version]);
+  }, [fid, days, version, dataVersion]);
 
   if (!can("usage.late_entry")) return <Card><EmptyState icon={Lock} title={t("use.lateNoPerm")} /></Card>;
   if (!facilities.length) return <Card><EmptyState title={t("use.lateNoFacilities")} /></Card>;
@@ -218,13 +223,24 @@ function LateEntry({ dcc }: { dcc: Location }) {
         {facility && day && (
           <div className="flex items-start gap-3 border-t bg-warning-soft/40 px-6 py-3 text-sm">
             <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-            <p>{t("use.lateBanner", { place: facility.name, date: date(day), by: dcc.name })}</p>
+            <p>
+              {day === TODAY
+                ? t("use.behalfBanner", { place: facility.name, by: dcc.name })
+                : t("use.lateBanner", { place: facility.name, date: date(day), by: dcc.name })}
+            </p>
           </div>
         )}
       </Card>
 
       {facility && day ? (
-        <UsageForm key={fid + day + version} facility={facility} lateDate={day} embedded onSaved={() => setVersion((v) => v + 1)} />
+        <UsageForm
+          key={fid + day + version}
+          facility={facility}
+          lateDate={day === TODAY ? undefined : day}
+          onBehalf
+          embedded
+          onSaved={() => setVersion((v) => v + 1)}
+        />
       ) : (
         <Card><EmptyState icon={CalendarClock} title={t("use.lateChoose")} /></Card>
       )}
@@ -292,8 +308,8 @@ const prune = (rows: Record<string, Row>, picked: string[]) => {
 };
 
 function UsageForm({
-  facility, lateDate, embedded, onSaved,
-}: { facility: Location; lateDate?: string; embedded?: boolean; onSaved?: () => void }) {
+  facility, lateDate, embedded, onBehalf, onSaved,
+}: { facility: Location; lateDate?: string; embedded?: boolean; onBehalf?: boolean; onSaved?: () => void }) {
   const { t } = useT();
   const day = lateDate ?? TODAY;
   const late = !!lateDate;
@@ -316,7 +332,12 @@ function UsageForm({
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const online = useOnline();
-  const { reload } = useSession();
+  const { reload, version: dataVersion } = useSession();
+  // a data reload must not overwrite numbers the user is typing in the open form
+  const openRef = useRef(open);
+  useEffect(() => {
+    openRef.current = open;
+  }, [open]);
 
   useEffect(() => {
     if (!saved) return;
@@ -337,7 +358,7 @@ function UsageForm({
       .maybeSingle()
       .then(({ data, error }) => {
         if (alive && error) toast.error(errText(t, error));
-        if (!alive || !data) return;
+        if (!alive || !data || openRef.current) return;
         type L = { good: number; waste_open_vial: number; waste_vvm: number; waste_expired: number; waste_broken: number; item_id: number };
         const next: Record<string, Row> = {};
         for (const l of (data.lines ?? []) as unknown as L[]) {
@@ -353,8 +374,9 @@ function UsageForm({
     return () => {
       alive = false;
     };
+    // dataVersion: usage saved elsewhere (e.g. the DCC on behalf of this facility) shows up after a reload
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [facility.id, day, draftKey]);
+  }, [facility.id, day, draftKey, dataVersion]);
 
   const store = (next: Record<string, Row>) => {
     if (!saved) writeStored(draftKey, JSON.stringify(next));
@@ -411,8 +433,8 @@ function UsageForm({
   const anyOver = calc.some((c) => c.over);
   const totals = calc.reduce((s, c) => ({ good: s.good + c.r.good, wasted: s.wasted + c.wasted, vials: s.vials + c.vials }), { good: 0, wasted: 0, vials: 0 });
   const minutesLeft = saved ? Math.max(0, 120 - Math.floor((now - saved.at) / 60000)) : 0;
-  // a correction is only allowed from the facility itself; the server refuses it for a late entry
-  const canCorrect = !late && !!saved && saved.edits === 0 && minutesLeft > 0;
+  // a correction is only allowed from the place itself; the server refuses it for an entry made by the DCC
+  const canCorrect = !late && !onBehalf && !!saved && saved.edits === 0 && minutesLeft > 0;
   const canSubmit = lines.length > 0 && !anyOver && !busy;
   const hasDraft = !saved && lines.length > 0;
 
@@ -450,7 +472,7 @@ function UsageForm({
         ? await sb.rpc("rpc_usage_edit", { p_txn: saved.txnId, p_lines })
         : await sb.rpc("rpc_usage_save", {
             p_lines,
-            p_facility: lateDate ? locDb(facility.id) : null,
+            p_facility: onBehalf ? locDb(facility.id) : null,
             p_date: lateDate ?? null,
           }));
     } catch (e) {
@@ -466,7 +488,12 @@ function UsageForm({
     writeStored(draftKey, null);
     setOpen(false);
     setStep("form");
-    toast.success(saved ? t("use.edited") : late ? t("use.lateSaved", { place: facility.name, date: date(day) }) : t("use.saved"));
+    toast.success(
+      saved ? t("use.edited")
+        : late ? t("use.lateSaved", { place: facility.name, date: date(day) })
+          : onBehalf ? t("use.behalfSaved", { place: facility.name, date: date(day) })
+            : t("use.saved"),
+    );
     // reload stock everywhere; this screen then reads the saved usage back from the database
     await reload();
     onSaved?.();
@@ -474,6 +501,8 @@ function UsageForm({
 
   const savedText = late
     ? t("use.lateSavedLocked", { date: date(day) })
+    : onBehalf
+      ? t("use.behalfSavedLocked", { place: facility.name, date: date(day) })
     : canCorrect
       ? t("use.savedBanner", { m: minutesLeft })
       : t("use.savedFinal");

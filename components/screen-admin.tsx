@@ -1,7 +1,7 @@
 "use client";
 // Administration: for the ADMIN role and the region store, and the database enforces it again
 // (app.require_admin in every rpc_*, admin check in /api/admin/users).
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   AlertTriangle, Check, CheckCircle2, ChevronRight, Download, Eye, EyeOff, KeyRound, Loader2, Lock, LockOpen, Pencil, Plus, Search,
   ShieldAlert, Trash2,
@@ -13,7 +13,7 @@ import { supabaseBrowser } from "@/lib/supabase/client";
 import { itemDb, locDb } from "@/lib/live";
 import { errText, thrownText } from "@/lib/errors";
 import {
-  regionId, TODAY, audit, batches, childrenOf, facilitiesMissingUsage, itemById, items, locById,
+  regionId, TODAY, audit, batches, childrenOf, itemById, items, locById,
   locations, periods, placeKind, roleLabel, rules, transfers, users, type Item, type ItemType, type Location, type SupplyRule, type User,
 } from "@/lib/model";
 import { date, dateTime, monthLabel } from "@/lib/format";
@@ -277,9 +277,9 @@ function LocationDialog({ loc, parent, onClose }: { loc?: Location; parent: Loca
           {!isRegion && (
             <>
               <div className="grid gap-2">
-                <Label>{t("admin.level")}</Label>
+                <Label htmlFor="loc-level">{t("admin.level")}</Label>
                 <Select value={level} onValueChange={(v) => { setLevel(v as "DCC" | "FACILITY"); pickParent(kindFor(v, ft, own)); }}>
-                  <SelectTrigger className="w-full"><SelectValue placeholder={t("admin.pick")} /></SelectTrigger>
+                  <SelectTrigger id="loc-level" className="w-full"><SelectValue placeholder={t("admin.pick")} /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="DCC">{t("level.DCC")}</SelectItem>
                     <SelectItem value="FACILITY">{t("level.FACILITY")}</SelectItem>
@@ -287,9 +287,9 @@ function LocationDialog({ loc, parent, onClose }: { loc?: Location; parent: Loca
                 </Select>
               </div>
               <div className="grid gap-2">
-                <Label>{t("admin.facilityType")}</Label>
+                <Label htmlFor="loc-type">{t("admin.facilityType")}</Label>
                 <Select value={needsType ? ft : ""} onValueChange={(v) => { setFt(v as "HF" | "HOSPITAL"); pickParent(kindFor(level, v, own)); }} disabled={!needsType}>
-                  <SelectTrigger className="w-full"><SelectValue placeholder={needsType ? t("admin.pick") : "—"} /></SelectTrigger>
+                  <SelectTrigger id="loc-type" className="w-full"><SelectValue placeholder={needsType ? t("admin.pick") : "—"} /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="HF">{t("level.HF")}</SelectItem>
                     <SelectItem value="HOSPITAL">{t("level.HOSPITAL")}</SelectItem>
@@ -297,9 +297,9 @@ function LocationDialog({ loc, parent, onClose }: { loc?: Location; parent: Loca
                 </Select>
               </div>
               <div className="grid gap-2">
-                <Label>{t("admin.ownership")}</Label>
+                <Label htmlFor="loc-own">{t("admin.ownership")}</Label>
                 <Select value={needsOwn ? own : ""} onValueChange={(v) => { setOwn(v as "GOVERNMENT" | "PRIVATE"); pickParent(kindFor(level, ft, v)); }} disabled={!needsOwn}>
-                  <SelectTrigger className="w-full"><SelectValue placeholder={needsOwn ? t("admin.pick") : "—"} /></SelectTrigger>
+                  <SelectTrigger id="loc-own" className="w-full"><SelectValue placeholder={needsOwn ? t("admin.pick") : "—"} /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="GOVERNMENT">{t("loc.gov")}</SelectItem>
                     <SelectItem value="PRIVATE">{t("loc.private")}</SelectItem>
@@ -307,17 +307,17 @@ function LocationDialog({ loc, parent, onClose }: { loc?: Location; parent: Loca
                 </Select>
               </div>
               <div className="grid gap-2">
-                <Label>{t("admin.parent")}</Label>
+                <Label htmlFor="loc-parent">{t("admin.parent")}</Label>
                 <Select value={parentOk ? parentId : ""} onValueChange={setParentId} disabled={!kind || underRegion}>
-                  <SelectTrigger className="w-full min-w-0"><SelectValue placeholder={kind && !underRegion ? t("admin.pickPlace") : "—"} /></SelectTrigger>
+                  <SelectTrigger id="loc-parent" className="w-full min-w-0"><SelectValue placeholder={kind && !underRegion ? t("admin.pickPlace") : "—"} /></SelectTrigger>
                   <SelectContent>{parents.map((d) => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}</SelectContent>
                 </Select>
                 {!!kind && !underRegion && !parentOk && <FieldError>{t("err.PARENT_REQUIRED")}</FieldError>}
               </div>
               <div className="grid gap-2 sm:col-span-2">
-                <Label>{t("col.status")}</Label>
+                <Label htmlFor="loc-status">{t("col.status")}</Label>
                 <Select value={active ? "1" : "0"} onValueChange={(v) => setActive(v === "1")}>
-                  <SelectTrigger className="w-full sm:w-[calc(50%-0.5rem)]"><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="loc-status" className="w-full sm:w-[calc(50%-0.5rem)]"><SelectValue /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="1">{t("admin.active")}</SelectItem>
                     <SelectItem value="0">{t("admin.inactive")}</SelectItem>
@@ -470,9 +470,9 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
             <FieldError>{nameErr}</FieldError>
           </div>
           <div className="grid gap-2">
-            <Label>{t("col.type")}</Label>
+            <Label htmlFor="it-type">{t("col.type")}</Label>
             <Select value={type} onValueChange={(v) => setType(v as ItemType)}>
-              <SelectTrigger className="w-full"><SelectValue placeholder={t("admin.pick")} /></SelectTrigger>
+              <SelectTrigger id="it-type" className="w-full"><SelectValue placeholder={t("admin.pick")} /></SelectTrigger>
               <SelectContent>
                 {(["ANTIGEN", "DILUENT", "ACCESSORY"] as const).map((x) => <SelectItem key={x} value={x}>{t(`type.${x}`)}</SelectItem>)}
               </SelectContent>
@@ -480,9 +480,9 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
           </div>
           {type === "DILUENT" && (
             <div className="grid gap-2 sm:col-span-2">
-              <Label>{t("admin.parent")}</Label>
+              <Label htmlFor="it-parent">{t("admin.parent")}</Label>
               <Select value={parent} onValueChange={setParent} onOpenChange={(o) => !o && setParentTouched(true)}>
-                <SelectTrigger className="w-full" aria-invalid={parentErr || undefined}><SelectValue placeholder={t("admin.pickAntigen")} /></SelectTrigger>
+                <SelectTrigger id="it-parent" className="w-full" aria-invalid={parentErr || undefined}><SelectValue placeholder={t("admin.pickAntigen")} /></SelectTrigger>
                 <SelectContent>{items.filter((i) => i.type === "ANTIGEN" && i.id !== item?.id).map((i) => <SelectItem key={i.id} value={i.id}>{i.name}</SelectItem>)}</SelectContent>
               </Select>
               {parentErr ? (
@@ -493,9 +493,9 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
             </div>
           )}
           <div className="grid gap-2">
-            <Label>{t("admin.baseUnit")}</Label>
+            <Label htmlFor="it-base">{t("admin.baseUnit")}</Label>
             <Select value={baseUnit} onValueChange={setBaseUnit}>
-              <SelectTrigger className="w-full"><SelectValue placeholder={t("admin.pick")} /></SelectTrigger>
+              <SelectTrigger id="it-base" className="w-full"><SelectValue placeholder={t("admin.pick")} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="dose">{t("unit.doses")}</SelectItem>
                 <SelectItem value="pcs">{t("unit.pcs")}</SelectItem>
@@ -503,9 +503,9 @@ function ItemDialog({ item, onClose }: { item?: Item; onClose: () => void }) {
             </Select>
           </div>
           <div className="grid gap-2">
-            <Label>{t("admin.packUnit")}</Label>
+            <Label htmlFor="it-packunit">{t("admin.packUnit")}</Label>
             <Select value={packUnit} onValueChange={setPackUnit}>
-              <SelectTrigger className="w-full"><SelectValue placeholder={t("admin.pick")} /></SelectTrigger>
+              <SelectTrigger id="it-packunit" className="w-full"><SelectValue placeholder={t("admin.pick")} /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="vial">{t("unit1.vial")}</SelectItem>
                 <SelectItem value="box">{t("unit1.box")}</SelectItem>
@@ -1016,6 +1016,55 @@ function PasswordDialog({ user, onClose }: { user: User; onClose: () => void }) 
 }
 
 /* ================= Month closing ================= */
+/**
+ * Active facilities that miss usage on at least one day of the month, from its first day to its last
+ * (or to today for the running month). null while loading.
+ */
+function useMissingUsage(period: string) {
+  const { version } = useSession();
+  const [res, setRes] = useState<{ key: string; n: number | null }>({ key: "", n: null });
+  const key = `${period}|${version}`;
+  useEffect(() => {
+    let alive = true;
+    const start = `${period}-01`;
+    const [y, m] = period.split("-").map(Number);
+    const monthEnd = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+    const end = monthEnd < TODAY ? monthEnd : TODAY;
+    const days = end < start ? 0 : Math.round((Date.parse(end) - Date.parse(start)) / 86_400_000) + 1;
+    const facilities = locations.filter((l) => l.level === "FACILITY" && l.active).map((l) => l.id);
+    (async () => {
+      const seen = new Map<string, Set<string>>();
+      const page = 1000;
+      for (let from = 0; ; from += page) {
+        const { data, error } = await supabaseBrowser()
+          .from("stock_transactions")
+          .select("from_location_id, tran_date")
+          .eq("type", "USAGE")
+          .neq("status", "CANCELLED")
+          .gte("tran_date", start)
+          .lte("tran_date", end)
+          .order("id")
+          .range(from, from + page - 1);
+        if (error) {
+          if (alive) setRes({ key, n: null });
+          return;
+        }
+        for (const r of data ?? []) {
+          const id = String(r.from_location_id);
+          if (!seen.has(id)) seen.set(id, new Set());
+          seen.get(id)!.add(String(r.tran_date).slice(0, 10));
+        }
+        if (!data || data.length < page) break;
+      }
+      if (alive) setRes({ key, n: days ? facilities.filter((id) => (seen.get(id)?.size ?? 0) < days).length : 0 });
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [period, key]);
+  return res.key === key ? res.n : null;
+}
+
 export function PeriodsScreen() {
   const { t } = useT();
   const admin = useAdmin();
@@ -1023,17 +1072,21 @@ export function PeriodsScreen() {
   const [confirm, setConfirm] = useState(false);
   const [reopen, setReopen] = useState<string | null>(null);
   const [reason, setReason] = useState("");
-  if (!admin) return <NoAccess />;
   const current = TODAY.slice(0, 7);
   const list = periods.some((p) => p.period === current) ? periods : [{ period: current, status: "OPEN" as const }, ...periods];
   const open = list.filter((p) => p.status === "OPEN").map((p) => p.period).sort();
   const target = open[0] ?? current;
+  const missing = useMissingUsage(target);
+  if (!admin) return <NoAccess />;
   const inTransit = transfers.filter((x) => x.status === "DISPATCHED").length;
+  const month = monthLabel(target);
   const checks = [
-    { ok: facilitiesMissingUsage.length === 0, text: t("close.missing", { n: facilitiesMissingUsage.length }) },
+    {
+      ok: missing === 0,
+      text: missing === null ? t("close.missingLoading", { month }) : t("close.missing", { n: missing, month }),
+    },
     { ok: inTransit === 0, text: t("close.transit", { n: inTransit }) },
   ];
-  const month = monthLabel(target);
   return (
     <div>
       <PageHeader title={t("nav.periods")} description={t("close.sub")} />

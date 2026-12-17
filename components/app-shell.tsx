@@ -263,7 +263,7 @@ const TITLES: Record<string, string> = {
 };
 
 export function AppShell({ children }: { children: React.ReactNode }) {
-  const { ready, user, location, version, loadError } = useSession();
+  const { ready, user, location, loadError } = useSession();
   const { t } = useT();
   const path = usePathname();
 
@@ -312,17 +312,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
         <div className="mx-auto w-full max-w-[96rem] flex-1 px-3 pt-5 pb-10 sm:px-4 lg:px-6">
-          {parent && <p className="sr-only">{parent}</p>}
+          {parent && <p className="sr-only">{t("shell.under", { place: parent })}</p>}
           {loadError && (
             <p role="alert" className="mb-4 rounded-lg border border-destructive/30 bg-destructive-soft/50 px-4 py-3 text-sm">
               {t("live.loadError")} <span className="font-mono text-xs text-muted-foreground">{loadError}</span>
             </p>
           )}
-          {/* remount screens when fresh data arrives from Supabase */}
+          {/* Fresh data from Supabase re-renders the screens through the session context (its version);
+              they are not remounted, so open tabs, dialogs, filters and typed text survive a reload. */}
           <div key={path} className="page-in">
-            <div key={version} className="contents">
-              {children}
-            </div>
+            {children}
           </div>
         </div>
       </SidebarInset>
