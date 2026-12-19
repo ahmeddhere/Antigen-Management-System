@@ -63,7 +63,7 @@ function ReportTable({ children }: { children: React.ReactNode }) {
 }
 
 export default function ReportsScreen() {
-  const { location, can } = useSession();
+  const { location, can, version } = useSession();
   const { t } = useT();
   const [rep, setRep] = useState<R>("r1");
   const current = TODAY.slice(0, 7);
@@ -141,9 +141,11 @@ export default function ReportsScreen() {
     return () => {
       alive = false;
     };
-  }, [placeId, period]);
+  }, [placeId, period, version]);
 
-  const groupIds = useMemo(() => (placeId ? [placeId, ...descendantsOf(placeId).map((l) => l.id)] : []), [placeId]);
+  // version: recompute after lib/live.ts refills the collections (places can be added or moved)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const groupIds = useMemo(() => (placeId ? [placeId, ...descendantsOf(placeId).map((l) => l.id)] : []), [placeId, version]);
 
   const r1 = useMemo(() => {
     const rows = mv ?? [];

@@ -31,6 +31,10 @@ export async function updateSession(request: NextRequest) {
   const path = request.nextUrl.pathname;
   const isPublic = PUBLIC_PATHS.some((p) => path === p || path.startsWith(p + "/"));
 
+  // API callers get a JSON error, not a redirect to the login page (a 307 would also resend a POST to /login)
+  if (!user && path.startsWith("/api/")) {
+    return NextResponse.json({ code: "UNAUTHENTICATED" }, { status: 401 });
+  }
   if (!user && !isPublic) {
     const url = request.nextUrl.clone();
     url.pathname = "/login";

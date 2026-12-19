@@ -24,6 +24,8 @@ const PG_CODES: Record<string, string> = {
 export function errorCode(error: DbError): string {
   const own = rpcErrorCode(error);
   if (own !== "UNKNOWN") return own;
+  // place names are unique (migration 20261217000020): say which rule was broken, not just "already exists"
+  if (error?.code === "23505" && /locations_name_key/.test(`${error.message ?? ""} ${error.details ?? ""}`)) return "PLACE_NAME_TAKEN";
   if (error?.code && PG_CODES[error.code]) return PG_CODES[error.code];
   if (/failed to fetch|networkerror|network request failed|load failed/i.test(error?.message ?? "")) return "NETWORK";
   return "UNKNOWN";

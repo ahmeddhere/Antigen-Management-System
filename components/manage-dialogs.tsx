@@ -18,7 +18,6 @@ import {
 import { dateTime, num } from "@/lib/format";
 import { Button } from "@/components/ui/button";
 import { Card, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -145,7 +144,6 @@ export function EditTransferDialog({ tr, onClose }: { tr: Transfer; onClose: () 
   const { t } = useT();
   const { busy, run } = useManageRpc();
   const [to, setTo] = useState(tr.toId);
-  const [received, setReceived] = useState(tr.status !== "DISPATCHED");
   const [lines, setLines] = useState<TrLine[]>(tr.lines.map((l) => ({ itemId: l.itemId, batchId: l.batchId, vials: l.vials })));
   const upd = (i: number, patch: Partial<TrLine>) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, ...patch } : x)));
   const targets = locations.filter((l) => (l.active || l.id === tr.toId) && l.id !== tr.fromId);
@@ -159,7 +157,6 @@ export function EditTransferDialog({ tr, onClose }: { tr: Transfer; onClose: () 
       () => ({
         p_txn: Number(tr.id),
         p_to: locDb(to),
-        p_received: received,
         p_lines: filled.map((l) => ({ batch_id: Number(l.batchId), vials: l.vials })),
       }),
       t("mg.saved", { ref: tr.ref }),
@@ -182,10 +179,6 @@ export function EditTransferDialog({ tr, onClose }: { tr: Transfer; onClose: () 
           </Select>
         </div>
       </div>
-      <label className="flex items-center gap-2 text-sm">
-        <Checkbox checked={received} onCheckedChange={(v) => setReceived(v === true)} />
-        {t("mg.received")}
-      </label>
       <ul className="grid gap-2">
         {lines.map((l, i) => {
           const lots = batches.filter((b) => b.itemId === l.itemId).sort((a, b) => a.expiry.localeCompare(b.expiry));

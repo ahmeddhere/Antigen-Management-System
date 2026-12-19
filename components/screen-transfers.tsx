@@ -10,7 +10,7 @@ import { readStored, writeStored } from "@/lib/store";
 import { useSession } from "@/lib/session";
 import { useT } from "@/lib/i18n";
 import {
-  fefoLot, incomingFor, lotsOf, myRequests, requestsToApprove, sendTargets, transfersInScope,
+  fefoLot, lotsOf, myRequests, requestsToApprove, sendTargets, transfersInScope,
 } from "@/lib/data";
 import {
   regionId, antigens, batchById, batches, childrenOf, daysUntil, followTotals, isTiedDiluent, itemById, items, locById, placeKind, receipts, transfers, TODAY,
@@ -33,7 +33,6 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { EmptyState, FieldError, PageHeader, StatusBadge, VialDoseInput, toCount, type Tone } from "./common";
 import { ActionsHead, FilterMenu, Paged, RowAction, RowActions, optionsOf, useFilters, type FilterGroup } from "./data-table";
 import { AllRequestsCard, DeleteDialog, EditReceiptDialog, EditTransferDialog } from "./manage-dialogs";
-import { VVM } from "./vvm";
 
 type Tab = "incoming" | "requests" | "send" | "receive" | "history";
 
@@ -41,20 +40,18 @@ export default function TransfersScreen() {
   const { location, can } = useSession();
   const { t } = useT();
   const params = useSearchParams();
-  const [confirmed, setConfirmed] = useState<string[]>([]);
-  const [tab, setTab] = useState<Tab>((params.get("tab") as Tab) || "incoming");
+  const [tab, setTab] = useState<Tab>((params.get("tab") as Tab) || "history");
   if (!location) return null;
 
   const isRegion = location.id === regionId();
-  const incoming = incomingFor(location.id).filter((x) => !confirmed.includes(x.id));
   const approvals = requestsToApprove(location.id);
 
   const tabs: { id: Tab; label: string; count?: number; show: boolean }[] = [
-    { id: "incoming", label: t("tr.incoming"), count: incoming.length, show: !isRegion },
+    { id: "history", label: t("tr.history"), show: true },
+    { id: "incoming", label: t("tr.incoming"), show: !isRegion },
     { id: "requests", label: t("tr.requests"), count: approvals.length, show: true },
     { id: "send", label: t("tr.send"), show: can("transfer.create") },
     { id: "receive", label: t("tr.receive"), show: can("receive.create") },
-    { id: "history", label: t("tr.history"), show: true },
   ];
   const visible = tabs.filter((x) => x.show);
   const current = visible.some((x) => x.id === tab) ? tab : visible[0].id;
@@ -73,133 +70,13 @@ export default function TransfersScreen() {
             ))}
           </TabsList>
         </div>
-        <TabsContent value="incoming"><IncomingTab list={incoming} onConfirm={(id) => setConfirmed((c) => [...c, id])} /></TabsContent>
+        <TabsContent value="incoming"><IncomingTab /></TabsContent>
         <TabsContent value="requests"><Requests /></TabsContent>
         <TabsContent value="send"><SendTab /></TabsContent>
         <TabsContent value="receive"><ReceiveTab /></TabsContent>
         <TabsContent value="history"><History /></TabsContent>
       </Tabs>
     </div>
-  );
-}
-
-/* ---------------- Incoming + confirm ---------------- */
-function Incoming({ list, onConfirm }: { list: Transfer[]; onConfirm: (id: string) => void }) {
-  const { t } = useT();
-  const [open, setOpen] = useState<Transfer | null>(null);
-  if (list.length === 0)
-    return <Card><EmptyState icon={PackageCheck} title={t("in.emptyTitle")} description={t("in.emptySub")} /></Card>;
-  return (
-    <div className="grid gap-4">
-      {list.map((tr) => (
-        <Card key={tr.id} className="gap-0 pb-0">
-          <CardHeader className="border-b pb-4">
-            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
-              <span className="font-mono text-sm">{tr.ref}</span>
-              <StatusBadge tone="warning">{t("status.DISPATCHED")}</StatusBadge>
-              {tr.kind === "REDISTRIBUTION" && <StatusBadge dot={false}>{t("tr.redistribution")}</StatusBadge>}
-            </CardTitle>
-            <CardDescription>{t("in.from", { place: locById(tr.fromId).name, by: tr.by, at: dateTime(tr.dispatchedAt) })}</CardDescription>
-            <CardAction>
-              <Button size="sm" onClick={() => setOpen(tr)}><PackageCheck /> {t("in.confirm")}</Button>
-            </CardAction>
-          </CardHeader>
-          <LinesTable tr={tr} />
-        </Card>
-      ))}
-      {open && <ConfirmDialog tr={open} onClose={() => setOpen(null)} onDone={() => { onConfirm(open.id); setOpen(null); }} />}
-    </div>
-  );
-}
-
-function LinesTable({ tr }: { tr: Transfer }) {
-  const { t } = useT();
-  return (
-    <Table>
-      <TableHeader>
-        <TableRow className="hover:bg-transparent">
-          <TableHead>{t("col.item")}</TableHead>
-          <TableHead>{t("col.lot")}</TableHead>
-          <TableHead>{t("col.expiry")}</TableHead>
-          <TableHead>{t("col.vials")}</TableHead>
-          <TableHead>{t("col.doses")}</TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {tr.lines.map((l, i) => {
-          const it = itemById(l.itemId);
-          const b = batchById(l.batchId);
-          return (
-            <TableRow key={i}>
-              <TableCell className="font-medium">{it.name}</TableCell>
-              <TableCell className="font-mono text-xs text-muted-foreground">{b.lot}</TableCell>
-              <TableCell><VVM expiry={b.expiry} /></TableCell>
-              <TableCell>{num(l.vials)}</TableCell>
-              <TableCell className="text-muted-foreground">{num(l.vials * it.packSize)}</TableCell>
-            </TableRow>
-          );
-        })}
-      </TableBody>
-    </Table>
-  );
-}
-
-function ConfirmDialog({ tr, onClose, onDone }: { tr: Transfer; onClose: () => void; onDone: () => void }) {
-  const { t } = useT();
-  const { reload } = useSession();
-  const [busy, setBusy] = useState(false);
-  // the receiver only accepts: every line is taken in full, the sent quantity cannot be changed here
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-h-[92dvh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader>
-          <DialogTitle>{t("in.confirmTitle", { ref: tr.ref })}</DialogTitle>
-          <DialogDescription>{t("in.confirmSub")}</DialogDescription>
-        </DialogHeader>
-        <ul className="divide-y rounded-lg border">
-          {tr.lines.map((l, i) => {
-            const it = itemById(l.itemId);
-            return (
-              <li key={i} className="flex flex-wrap items-center justify-between gap-3 p-3">
-                <div>
-                  <p className="font-medium">{it.name}</p>
-                  <p className="font-mono text-xs text-muted-foreground">{batchById(l.batchId).lot}</p>
-                </div>
-                <div className="text-right">
-                  <p className="font-medium tabular">{t("in.sent", { n: num(l.vials) })}</p>
-                  <p className="text-xs text-muted-foreground tabular">{num(l.vials * it.packSize)} {t("col.doses").toLowerCase()}</p>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>{t("action.cancel")}</Button>
-          <Button
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              const { error } = await supabaseBrowser().rpc("rpc_confirm", {
-                p_txn: Number(tr.id),
-                p_lines: tr.lines.map((l) => ({
-                  line_id: l.lineId,
-                  received_quantity: l.vials * itemById(l.itemId).packSize,
-                  reason: null,
-                })),
-              });
-              setBusy(false);
-              if (error) return toast.error(errText(t, error));
-              toast.success(t("in.done"));
-              onDone();
-              await reload();
-            }}
-          >
-            {busy && <Loader2 className="animate-spin" />}
-            {t("in.confirmAll")}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }
 
@@ -450,7 +327,12 @@ function NewRequestDialog({ open, onClose }: { open: boolean; onClose: () => voi
                 <li key={i} className="grid grid-cols-[minmax(0,1fr)_96px_72px_36px] items-center gap-3 px-3 py-2">
                   <Select value={l.itemId} onValueChange={(v) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, itemId: v } : x)))}>
                     <SelectTrigger className="w-full min-w-0" aria-label={t("col.item")}><SelectValue placeholder={t("pick.item")} /></SelectTrigger>
-                    <SelectContent>{items.map((it) => <SelectItem key={it.id} value={it.id}>{it.name}</SelectItem>)}</SelectContent>
+                    {/* one line per item; a vaccine's own diluent is added by the approver, so it is not picked here */}
+                    <SelectContent>
+                      {items
+                        .filter((it) => !isTiedDiluent(it) && !lines.some((x, j) => j !== i && x.itemId === it.id))
+                        .map((it) => <SelectItem key={it.id} value={it.id}>{it.name}</SelectItem>)}
+                    </SelectContent>
                   </Select>
                   <NumInput value={l.vials} label={`${itemById(l.itemId).name} ${t("col.vials")}`} onChange={(v) => setLines((ls) => ls.map((x, j) => (j === i ? { ...x, vials: v } : x)))} />
                   <span className="text-right text-sm tabular text-muted-foreground">{num(l.vials * itemById(l.itemId).packSize)}</span>
@@ -914,7 +796,8 @@ function planValue(d: DistDraft, p: string, i: string) {
   if (isVaccine(i)) return row[i] ?? 0;
   return (d.grid[p] !== undefined ? d.fixed[p]?.[i] : d.baseFix[i]) ?? suggestFor(row).get(i)?.packs ?? 0;
 }
-const planVials = (d: DistDraft, p: string) => antigens.reduce((s, a) => s + planValue(d, p, a.id), 0);
+// every vial that goes out, diluents and supplies included, the same way Transfers counts a transfer
+const planVials = (d: DistDraft, p: string) => distColumns().reduce((s, c) => s + planValue(d, p, c.id), 0);
 const planTotal = (d: DistDraft) => d.chosen.reduce((s, p) => s + planVials(d, p), 0);
 const planItems = (d: DistDraft) => distColumns().filter((c) => d.chosen.some((p) => planValue(d, p, c.id) > 0)).map((c) => c.name).join(", ");
 const planPlaces = (d: DistDraft) => d.chosen.map((p) => locById(p).name).join(", ");
@@ -1167,7 +1050,9 @@ function DistributionForm({ plan, onSave, onSent, onCancel }: { plan: DistPlan; 
     const have = regionVials(it.id);
     const tot = colTotal(it.id);
     const changed = follower && baseFix[it.id] !== undefined;
-    const from = follower ? (suggestFor(base).get(it.id)?.from ?? []).map((x) => itemById(x).name).join(", ") : "";
+    // the vaccines it follows: those with vials typed, else every vaccine it can follow (never an empty "With —")
+    const fromIds = suggestFor(base).get(it.id)?.from ?? followTotals(antigens.map((a) => ({ antigenId: a.id, vials: 1 }))).get(it.id)?.from ?? [];
+    const from = follower ? fromIds.map((x) => itemById(x).name).join(", ") : "";
     return (
       <Field
         key={it.id}
@@ -1525,23 +1410,24 @@ function TransferTable({ all, emptyTitle, action, dateCol = "sent" }: { all: Tra
       <Table>
         <TableHeader>
           <TableRow className="hover:bg-transparent">
-            <TableHead>{t("col.ref")}</TableHead>
-            <TableHead>{t("col.route")}</TableHead>
+            <TableHead>{t("col.from")}</TableHead>
+            <TableHead>{t("col.to")}</TableHead>
             <TableHead>{t("col.items")}</TableHead>
-            <TableHead className="text-right">{t("col.vials")}</TableHead>
-            <TableHead>{dateCol === "received" ? t("col.receivedAt") : t("col.sent")}</TableHead>
-            <TableHead>{t("col.status")}</TableHead>
+            {/* short columns get a fixed width so the names and items keep the room (tables are fixed-layout on large screens) */}
+            <TableHead className="w-20 text-right">{t("col.vials")}</TableHead>
+            <TableHead className="w-44">{dateCol === "received" ? t("col.receivedAt") : t("col.sent")}</TableHead>
+            <TableHead className="w-32">{t("col.status")}</TableHead>
             {manage && <ActionsHead />}
           </TableRow>
         </TableHeader>
         <TableBody>
           {page.map((tr) => (
             <TableRow key={tr.id}>
-              <TableCell className="whitespace-nowrap">
-                <span className="font-mono text-xs">{tr.ref}</span>
-                {tr.kind === "REDISTRIBUTION" && <span className="ml-2 text-xs text-muted-foreground">{t("tr.redistribution")}</span>}
+              <TableCell className="max-w-48 truncate" title={locById(tr.fromId).name}>
+                {locById(tr.fromId).name}
+                {tr.kind === "REDISTRIBUTION" && <span className="block text-xs text-muted-foreground">{t("tr.redistribution")}</span>}
               </TableCell>
-              <TableCell className="text-muted-foreground"><span className="text-foreground">{locById(tr.fromId).name}</span> → <span className="text-foreground">{locById(tr.toId).name}</span></TableCell>
+              <TableCell className="max-w-48 truncate" title={locById(tr.toId).name}>{locById(tr.toId).name}</TableCell>
               <TableCell className="max-w-64 truncate text-sm" title={itemNames(tr.lines)}>{itemNames(tr.lines)}</TableCell>
               <TableCell className="text-right tabular">{num(vialsOf(tr.lines))}</TableCell>
               <TableCell className="whitespace-nowrap text-muted-foreground">{dateTime(dateOf(tr))}</TableCell>
@@ -1572,21 +1458,13 @@ function History() {
   return <TransferTable all={transfersInScope(scope)} emptyTitle={t("hist.empty")} />;
 }
 
-/** Incoming: deliveries on the way to accept, then everything this place has already received */
-function IncomingTab({ list, onConfirm }: { list: Transfer[]; onConfirm: (id: string) => void }) {
+/** Incoming: everything sent to this place. A delivery lands in the store the moment it is sent */
+function IncomingTab() {
   const { location } = useSession();
   const { t } = useT();
   if (!location) return null;
-  const received = transfers.filter((tr) => tr.toId === location.id && tr.status !== "DISPATCHED");
-  return (
-    <div className="grid gap-6">
-      <Incoming list={list} onConfirm={onConfirm} />
-      <section className="grid gap-3">
-        <h2 className="text-base font-semibold tracking-tight">{t("in.historyTitle")}</h2>
-        <TransferTable all={received} emptyTitle={t("in.historyEmpty")} dateCol="received" />
-      </section>
-    </div>
-  );
+  const received = transfers.filter((tr) => tr.toId === location.id);
+  return <TransferTable all={received} emptyTitle={t("in.historyEmpty")} dateCol="received" />;
 }
 
 /** Send: what this place has sent (and moved between the places under it), with a pop-up form for a new one */

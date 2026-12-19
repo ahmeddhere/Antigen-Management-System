@@ -37,7 +37,7 @@ const ROLE_PERMS: Record<Role, string[]> = {
   ADMIN: ["*"],
   // the region store manages everything, the same as the administrator
   REGION: ["*"],
-  DCC: ["transfer.create", "transfer.redistribute", "request.create", "request.approve", "usage.late_entry", "wastage.create", "discrepancy.resolve", "stock.view", "report.view", "report.export"],
+  DCC: ["transfer.create", "transfer.redistribute", "request.create", "request.approve", "usage.create", "usage.edit", "usage.late_entry", "wastage.create", "discrepancy.resolve", "stock.view", "report.view", "report.export"],
   FACILITY: ["request.create", "usage.create", "usage.edit", "wastage.create", "stock.view", "report.view"],
 };
 
